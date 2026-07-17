@@ -53,6 +53,9 @@ def _make_bridge(port: int = 0) -> APIBridge:
     qmc.delta2 = [2.0, 2.1]
     qmc.timeindex = [-1, 0, 0, 0, 0, 0, 0, 0]
     qmc.specialevents = []
+    qmc.backgroundprofile = None
+    qmc.TPalarmtimeindex = None
+    qmc.statisticstimes = [0.0, 0.0, 0.0, 0.0, 0.0]
     aw.qmc = qmc
     aw.moveslider = MagicMock()
     aw.fireslideraction = MagicMock()
@@ -126,11 +129,44 @@ def test_collect_shape() -> None:
     assert t['ror_et'] == 1.1 and t['ror_bt'] == 2.1
     assert t['state'] == {'monitoring': False, 'recording': False}
     assert t['timeindex'] == [-1, 0, 0, 0, 0, 0, 0, 0]
-    assert t['events'] == 0
+    assert t['events_count'] == 0
 
 def test_last_empty_is_none() -> None:
     assert APIBridge._last([]) is None
     assert APIBridge._last([1.0, 2.0]) == 2.0
+
+
+# --- phases ------------------------------------------------------------------------------------
+
+def _qmc_with(timex: list, timeindex: list, tp: 'int|None' = None) -> Any:
+    q = MagicMock()
+    q.timex = timex
+    q.timeindex = timeindex
+    q.TPalarmtimeindex = tp
+    return q
+
+def test_phases_not_charged_is_zero() -> None:
+    p = APIBridge._phases(_qmc_with([0.0, 1.0], [-1, 0, 0, 0, 0, 0, 0, 0]))
+    assert p == {'tp': None, 'dry': 0.0, 'mai': 0.0, 'dev': 0.0}
+
+def test_phases_full_breakdown() -> None:
+    # CHARGE@idx0(t0) DRYend@idx1(t30) FCs@idx3(t90), now=t120 -> dry25% mai50% dev25%
+    p = APIBridge._phases(_qmc_with([0.0, 30.0, 60.0, 90.0, 120.0],
+                                    [0, 1, 3, 0, 0, 0, 0, 0], tp=2))
+    assert p['dry'] == 25.0 and p['mai'] == 50.0 and p['dev'] == 25.0
+    assert p['tp'] == 60.0
+
+def test_phases_dry_only_is_100pct() -> None:
+    # charged, no DRYend yet -> all elapsed time is the drying phase
+    p = APIBridge._phases(_qmc_with([0.0, 30.0, 60.0], [0, 0, 0, 0, 0, 0, 0, 0]))
+    assert p['dry'] == 100.0 and p['mai'] == 0.0 and p['dev'] == 0.0
+
+def test_collect_enriched_keys() -> None:
+    t = _make_bridge()._collect()
+    assert t['n'] == 2
+    assert t['events_count'] == 0
+    assert t['background_loaded'] is False
+    assert set(t['phases']) == {'tp', 'dry', 'mai', 'dev'}
 
 
 # --- milestone mapping ---------------------------------------------------------------------------

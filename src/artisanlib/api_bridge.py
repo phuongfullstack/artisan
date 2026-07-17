@@ -223,10 +223,48 @@ class APIBridge(QObject):
     def _last(seq:list[Any]) -> float|None:
         return seq[-1] if seq else None
 
+    @staticmethod
+    def _phases(qmc:Any) -> dict[str, float|None]:
+        # live three-phase breakdown as % of elapsed-since-CHARGE, derived from milestone times.
+        # timeindex = [CHARGE, DRYend, FCs, FCe, SCs, SCe, DROP, COOL]; 0 means "not set".
+        ti = qmc.timeindex
+        tx = qmc.timex
+        charge_i = ti[0]
+        empty = {'tp': None, 'dry': 0.0, 'mai': 0.0, 'dev': 0.0}
+        if charge_i < 0 or charge_i >= len(tx):
+            return empty
+        t_charge = tx[charge_i]
+        t_now = tx[-1] if tx else t_charge
+        total = t_now - t_charge
+        if total <= 0:
+            return empty
+
+        def at(slot:int) -> float|None:
+            idx = ti[slot]
+            return tx[idx] if 0 < idx < len(tx) else None
+
+        t_dryend, t_fcs, t_drop = at(1), at(2), at(6)
+        dry = (t_dryend if t_dryend is not None else t_now) - t_charge
+        if t_dryend is not None:
+            mai = (t_fcs if t_fcs is not None else t_now) - t_dryend
+        else:
+            mai = 0.0
+        if t_fcs is not None:
+            dev = (t_drop if t_drop is not None else t_now) - t_fcs
+        else:
+            dev = 0.0
+        tp_i = getattr(qmc, 'TPalarmtimeindex', None)
+        tp = tx[tp_i] if (tp_i is not None and 0 <= tp_i < len(tx)) else None
+        return {'tp': tp,
+                'dry': round(dry * 100.0 / total, 1),
+                'mai': round(mai * 100.0 / total, 1),
+                'dev': round(dev * 100.0 / total, 1)}
+
     def _collect(self) -> dict[str, Any]:
         qmc = self.aw.qmc
         return {
             'type': 'telemetry',
+            'n': len(qmc.timex),
             'state': {'monitoring': bool(qmc.flagon), 'recording': bool(qmc.flagstart)},
             't': self._last(qmc.timex),
             'et': self._last(qmc.temp1),
@@ -234,7 +272,9 @@ class APIBridge(QObject):
             'ror_et': self._last(qmc.delta1),
             'ror_bt': self._last(qmc.delta2),
             'timeindex': list(qmc.timeindex),
-            'events': len(qmc.specialevents),
+            'phases': self._phases(qmc),
+            'events_count': len(qmc.specialevents),
+            'background_loaded': getattr(qmc, 'backgroundprofile', None) is not None,
         }
 
     def _push_telemetry(self) -> None:
