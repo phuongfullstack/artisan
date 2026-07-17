@@ -226,8 +226,9 @@ class APIBridge(QObject):
 
     @staticmethod
     def _phases(qmc:Any) -> dict[str, float|None]:
-        # live three-phase breakdown as % of elapsed-since-CHARGE, derived from milestone times.
+        # live three-phase breakdown as % of the CHARGE->end window, derived from milestone times.
         # timeindex = [CHARGE, DRYend, FCs, FCe, SCs, SCe, DROP, COOL]; 0 means "not set".
+        # end = DROP time once dropped (percentages then freeze), else "now".
         ti = qmc.timeindex
         tx = qmc.timex
         charge_i = ti[0]
@@ -236,24 +237,22 @@ class APIBridge(QObject):
             return empty
         t_charge = tx[charge_i]
         t_now = tx[-1] if tx else t_charge
-        total = t_now - t_charge
-        if total <= 0:
-            return empty
 
         def at(slot:int) -> float|None:
             idx = ti[slot]
             return tx[idx] if 0 < idx < len(tx) else None
 
         t_dryend, t_fcs, t_drop = at(1), at(2), at(6)
-        dry = (t_dryend if t_dryend is not None else t_now) - t_charge
+        end = t_drop if t_drop is not None else t_now
+        total = end - t_charge
+        if total <= 0:
+            return empty
+        dry = (t_dryend if t_dryend is not None else end) - t_charge
         if t_dryend is not None:
-            mai = (t_fcs if t_fcs is not None else t_now) - t_dryend
+            mai = (t_fcs if t_fcs is not None else end) - t_dryend
         else:
             mai = 0.0
-        if t_fcs is not None:
-            dev = (t_drop if t_drop is not None else t_now) - t_fcs
-        else:
-            dev = 0.0
+        dev = (end - t_fcs) if t_fcs is not None else 0.0
         tp_i = getattr(qmc, 'TPalarmtimeindex', None)
         tp = tx[tp_i] if (tp_i is not None and 0 <= tp_i < len(tx)) else None
         return {'tp': tp,
@@ -413,7 +412,8 @@ class APIBridge(QObject):
 
     def _profile(self, payload:dict[str, Any]) -> None:
         action = str(payload.get('action', ''))
-        path = str(payload.get('path', ''))
+        p = payload.get('path')
+        path = p if isinstance(p, str) else ''
         if action == 'save':
             target = path or getattr(self.aw, 'curFile', None)
             if not target:

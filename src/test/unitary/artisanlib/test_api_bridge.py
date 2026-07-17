@@ -168,6 +168,13 @@ def test_phases_dry_only_is_100pct() -> None:
     p = APIBridge._phases(_qmc_with([0.0, 30.0, 60.0], [0, 0, 0, 0, 0, 0, 0, 0]))
     assert p['dry'] == 100.0 and p['mai'] == 0.0 and p['dev'] == 0.0
 
+def test_phases_frozen_after_drop() -> None:
+    # CHARGE@t0 DRYend@t30 FCs@t90 DROP@t120, now=t150 (cooling) -> stable 25/50/25, sums to 100
+    p = APIBridge._phases(_qmc_with([0.0, 30.0, 60.0, 90.0, 120.0, 150.0],
+                                    [0, 1, 3, 0, 0, 0, 4, 0]))
+    assert p['dry'] == 25.0 and p['mai'] == 50.0 and p['dev'] == 25.0
+    assert round(p['dry'] + p['mai'] + p['dev'], 1) == 100.0
+
 def test_collect_enriched_keys() -> None:
     t = _make_bridge()._collect()
     assert t['n'] == 2
@@ -319,6 +326,11 @@ def test_profile_unknown_action_is_noop() -> None:
     bridge = _make_bridge()
     bridge._dispatch({'cmd': 'profile', 'action': 'bogus'})
     _aw(bridge).fileSave.assert_not_called()
+    _aw(bridge).loadFile.assert_not_called()
+
+def test_profile_open_null_path_is_noop() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'profile', 'action': 'open', 'path': None})
     _aw(bridge).loadFile.assert_not_called()
 
 
