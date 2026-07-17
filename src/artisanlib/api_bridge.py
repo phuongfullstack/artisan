@@ -260,6 +260,42 @@ class APIBridge(QObject):
                 'mai': round(mai * 100.0 / total, 1),
                 'dev': round(dev * 100.0 / total, 1)}
 
+    @staticmethod
+    def _events(qmc:Any) -> list[dict[str, Any]]:
+        # special events serialized as clean records (time, type, value, description)
+        tx = qmc.timex
+        idxs = qmc.specialevents
+        types = qmc.specialeventstype
+        values = qmc.specialeventsvalue
+        strings = qmc.specialeventsStrings
+        out:list[dict[str, Any]] = []
+        for i, ix in enumerate(idxs):
+            out.append({
+                't': tx[ix] if 0 <= ix < len(tx) else None,
+                'type': types[i] if i < len(types) else None,
+                'value': values[i] if i < len(values) else None,
+                'description': strings[i] if i < len(strings) else '',
+            })
+        return out
+
+    def _snapshot(self) -> dict[str, Any]:
+        qmc = self.aw.qmc
+        return {
+            'type': 'snapshot',
+            'protocol': PROTOCOL_VERSION,
+            'n': len(qmc.timex),
+            'state': {'monitoring': bool(qmc.flagon), 'recording': bool(qmc.flagstart)},
+            'timex': list(qmc.timex),
+            'bt': list(qmc.temp2),
+            'et': list(qmc.temp1),
+            'ror_bt': list(qmc.delta2),
+            'ror_et': list(qmc.delta1),
+            'timeindex': list(qmc.timeindex),
+            'events': self._events(qmc),
+            'phases': self._phases(qmc),
+            'background_loaded': getattr(qmc, 'backgroundprofile', None) is not None,
+        }
+
     def _collect(self) -> dict[str, Any]:
         qmc = self.aw.qmc
         return {
@@ -287,6 +323,16 @@ class APIBridge(QObject):
         except Exception as e: # pylint: disable=broad-except
             _log.exception(e)
 
+    def _push_snapshot(self) -> None:
+        loop = self._loop
+        if loop is None:
+            return
+        try:
+            data = self._snapshot() # read the model on the GUI thread
+            asyncio.run_coroutine_threadsafe(self._broadcast(data), loop)
+        except Exception as e: # pylint: disable=broad-except
+            _log.exception(e)
+
     # --- command dispatch (runs on the GUI thread via the queued signal) --------------------------
 
     @pyqtSlot(object)
@@ -294,6 +340,9 @@ class APIBridge(QObject):
         cmd = payload.get('cmd')
         try:
             if cmd == 'ping':
+                return
+            if cmd == 'snapshot':
+                self._push_snapshot()
                 return
             if cmd == 'monitor':
                 if bool(payload.get('on', True)) != bool(self.aw.qmc.flagon):

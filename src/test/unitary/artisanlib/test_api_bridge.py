@@ -56,6 +56,9 @@ def _make_bridge(port: int = 0) -> APIBridge:
     qmc.backgroundprofile = None
     qmc.TPalarmtimeindex = None
     qmc.statisticstimes = [0.0, 0.0, 0.0, 0.0, 0.0]
+    qmc.specialeventstype = []
+    qmc.specialeventsvalue = []
+    qmc.specialeventsStrings = []
     aw.qmc = qmc
     aw.moveslider = MagicMock()
     aw.fireslideraction = MagicMock()
@@ -253,6 +256,27 @@ def test_dispatch_ping_is_noop() -> None:
     _make_bridge()._dispatch({'cmd': 'ping'})  # must not raise
 
 
+# --- snapshot ----------------------------------------------------------------------------------
+
+def test_snapshot_shape() -> None:
+    s = _make_bridge()._snapshot()
+    assert s['type'] == 'snapshot'
+    assert s['protocol'] == 1
+    assert s['n'] == 2
+    assert s['timex'] == [1.0, 2.0]
+    assert s['bt'] == [90.0, 91.0] and s['et'] == [180.0, 181.0]
+    assert s['ror_bt'] == [2.0, 2.1] and s['ror_et'] == [1.0, 1.1]
+    assert s['timeindex'] == [-1, 0, 0, 0, 0, 0, 0, 0]
+    assert s['events'] == []
+    assert s['background_loaded'] is False
+
+def test_push_snapshot_noop_when_not_started() -> None:
+    _make_bridge()._push_snapshot()  # loop is None -> must not raise
+
+def test_dispatch_snapshot_when_not_started_is_noop() -> None:
+    _make_bridge()._dispatch({'cmd': 'snapshot'})  # must not raise
+
+
 # --- integration: real server + real client ------------------------------------------------------
 
 async def _client_scenario(port: int) -> None:
@@ -266,6 +290,16 @@ async def _client_scenario(port: int) -> None:
         await ws.send(json.dumps({'cmd': 'ping'}))
         ack = json.loads(await asyncio.wait_for(ws.recv(), 5))
         assert ack == {'type': 'ack', 'cmd': 'ping'}
+        await ws.send(json.dumps({'cmd': 'snapshot'}))
+        # the ack and the snapshot frame both arrive (order not guaranteed); find the snapshot
+        got_snapshot = False
+        for _ in range(4):
+            frame = json.loads(await asyncio.wait_for(ws.recv(), 5))
+            if frame.get('type') == 'snapshot':
+                assert frame['protocol'] == 1 and 'timex' in frame
+                got_snapshot = True
+                break
+        assert got_snapshot, 'no snapshot frame received'
     # a browser-like foreign Origin is rejected (CSWSH mitigation)
     rejected = False
     try:
