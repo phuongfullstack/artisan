@@ -382,3 +382,25 @@ def test_integration_server_roundtrip() -> None:
     finally:
         bridge.stop()
     assert bridge._thread is None  # clean shutdown
+
+
+# --- simulator hook ----------------------------------------------------------------------------
+
+def test_simulator_hook_noop_when_env_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv('ARTISAN_SIMULATE', raising=False)
+    bridge = _make_bridge()
+    bridge._maybe_start_simulator()
+    _aw(bridge).qmc.toggleMonitorSignal.emit.assert_not_called()
+
+def test_simulator_hook_starts_replay(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv('ARTISAN_SIMULATE', 'C:/roasts/golden.alog')
+    fake_sim = object()
+    monkeypatch.setattr('artisanlib.util.deserialize', lambda _p: {'timex': [], 'temp1': [], 'temp2': []})
+    monkeypatch.setattr('artisanlib.simulator.Simulator', lambda _mode, _profile: fake_sim)
+    bridge = _make_bridge()
+    _aw(bridge).qmc.mode = 'C'
+    bridge._maybe_start_simulator()
+    assert _aw(bridge).simulator is fake_sim
+    assert _aw(bridge).qmc.safesaveflag is False
+    _aw(bridge).qmc.toggleMonitorSignal.emit.assert_called_once()
+    _aw(bridge).qmc.toggleRecorderSignal.emit.assert_called_once()

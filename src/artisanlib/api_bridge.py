@@ -122,6 +122,7 @@ class APIBridge(QObject):
             self._timer.timeout.connect(self._push_telemetry)
             self._timer.start(self._interval_ms)
             _log.info('APIBridge listening on ws://%s:%s/ws', self._host, self._port)
+            QTimer.singleShot(2000, self._maybe_start_simulator) # defer until the app is up
             return True
         except Exception as e: # pylint: disable=broad-except
             _log.exception(e)
@@ -440,3 +441,24 @@ class APIBridge(QObject):
             self._interval_ms = max(50, min(5000, ms)) # clamp to a sane range
             if self._timer is not None:
                 self._timer.setInterval(self._interval_ms)
+
+    def _maybe_start_simulator(self) -> None:
+        # dev/test only: if ARTISAN_SIMULATE=<path.alog> is set, replay it headless (no hardware).
+        path = os.environ.get('ARTISAN_SIMULATE')
+        if not path:
+            return
+        try:
+            from artisanlib.util import deserialize
+            from artisanlib.simulator import Simulator
+            profile = deserialize(path)
+            qmc = self.aw.qmc
+            self.aw.simulator = Simulator(qmc.mode, profile)
+            qmc.timeclock.setBase(1000)              # 1x speed
+            qmc.updateDeltaSamples()
+            qmc.safesaveflag = False                 # suppress the headless "Save profile?" modal
+            qmc.plus_beans_reminder_on_start = False # skip the plus roast-properties prompt
+            qmc.toggleMonitorSignal.emit()           # ON  (start acquisition)
+            qmc.toggleRecorderSignal.emit()          # START (record)
+            _log.info('APIBridge: simulator started from %s', path)
+        except Exception as e: # pylint: disable=broad-except
+            _log.exception(e)
