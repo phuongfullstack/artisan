@@ -1,0 +1,239 @@
+# 09 — Commercialization & the GPL Boundary (Open-Core over a Protocol)
+
+[← Feature Research](08-feature-research.md) · [Index](README.md)
+
+> ⚠️ **Not legal advice.** This document summarizes a working analysis of how to build a commercial
+> product that leverages Artisan's core under its license. It is engineering/strategy notes, not a
+> legal opinion. Have an IP lawyer review the arm's-length boundary for your specific distribution
+> model before shipping.
+
+This captures the reasoning chain and the chosen architecture: **run Artisan as an open (GPL) core
+behind a documented API, and keep your value (UI, logic, AI, cloud) in a separate, closed program that
+talks to it over a protocol.**
+
+---
+
+## 1. The license, precisely
+
+- [LICENSE](../LICENSE) is **GNU GPL Version 3**.
+- Source headers grant *"either version 2 of the License, or version 3 … or (at your option) any later
+  version"* — you may comply under **GPLv2 / v3 / later**. All are **strong copyleft**.
+- **Not LGPL** (no linking exception). **Not AGPL** (network interaction is not "conveying").
+- Copyright: Marko Luther + contributors. Relicensing (a commercial license) requires their permission.
+
+## 2. The two tests that actually decide everything
+
+Forget "am I shipping the file called Artisan." GPL attaches to a **derivative work** when you
+**distribute (convey)** it. So:
+
+1. **Is your software a *derivative work*?** — does it *contain / link / modify / port* Artisan code?
+   - Imports `artisanlib`, embeds it, or is a line-by-line port/translation → **yes, derivative**.
+   - Reimplements only the *ideas* (clean-room), or is a *separate process talking over a protocol* →
+     **no** (that part isn't derivative).
+2. **Do you *distribute* it?** — convey a binary/source to someone else.
+   - Ship to customers → yes.
+   - Run internally, or **SaaS** where users never receive the binary → **no** (GPLv3 ≠ AGPL).
+
+### The decision matrix
+
+| | **Distribute to customers** | **Don't distribute** (internal / SaaS) |
+|---|---|---|
+| **Derivative** (contains/links Artisan code) | ❌ your software must be **GPL (open source)** | ✅ **no disclosure required** |
+| **Clean-room** (ideas only) | ✅ can stay closed (not derivative) | ✅ can stay closed |
+
+Only the **Derivative + Distribute** cell forces you open. Change either axis and you keep your code.
+
+## 3. The four strategic paths (and why we chose one)
+
+| Path | Leverages Artisan *code*? | Keep your code closed? | Effort | Note |
+|------|---------------------------|------------------------|--------|------|
+| **A. GPL-compliant, monetize around it** | ✅ | ❌ distributed parts are GPL | Low | The artisan.plus model |
+| **B. Commercial license** (dual-license) | ✅ | ✅ | Negotiation + fees | Only full escape to a closed, distributed, embedded product; needs all copyright holders |
+| **C. Clean-room rewrite** | ❌ (ideas only) | ✅ | Very high | Own everything, but rebuild the device ecosystem |
+| **D. Open-core over a protocol** ⭐ | ✅ | ✅ (the closed part) | Medium | **Chosen** — see below |
+
+## 4. Why a pure "use existing API" route does NOT work
+
+Artisan has **no general-purpose external control API** (see [doc 03](03-device-layer.md); investigated
+directly). The only inbound servers are:
+
+- **WebLCDs** ([weblcds.py](../src/artisanlib/weblcds.py)) — an aiohttp server that **pushes read-only**
+  BT/ET/time to browsers. No control.
+- **Single-instance IPC + `artisan://`** ([qtsingleapplication.py](../src/artisanlib/qtsingleapplication.py),
+  [main.py open_url](../src/artisanlib/main.py#L350)) — **opens files only**, and only when not sampling.
+
+`wsport`/`mqttport` are Artisan-as-**client** for *device* integration (Artisan reads from hardware);
+`plus/` is outbound cloud sync. The only way an external process can drive Artisan is by **faking a
+WebSocket device** ([wsport.py:159-224](../src/artisanlib/wsport.py#L159)) — a fixed, limited command
+set (CHARGE/DROP/crack marks + on/off), with Artisan connecting *out* to you. **Not enough for a real
+UI.**
+
+**Conclusion:** to control Artisan fully from your own UI you must write a bridge that links
+`artisanlib` — and that bridge is a derivative work → GPL. This is unavoidable *unless* you buy a
+commercial license or go SaaS.
+
+## 5. The chosen architecture — Path D
+
+```mermaid
+flowchart LR
+    subgraph CLOSED["YOURS — closed (stays closed even when distributed)"]
+        UI["UI (Electron/TS) + business logic + AI/cloud"]
+    end
+    subgraph OPEN["You distribute this OPEN under GPL"]
+        API["API bridge (imports artisanlib)"]
+        CORE["Artisan running headless / offscreen<br/>tgraphcanvas · comm · pid · ~90 device drivers"]
+        API --> CORE
+    end
+    UI <-->|"general documented protocol, arm's-length<br/>WebSocket/REST — never import in-process"| API
+```
+
+- **Core:** run Artisan **offscreen** (`QT_QPA_PLATFORM=offscreen`; verified to boot cleanly, ~1.8 s
+  startup). Reuses the entire device ecosystem, PID, sampling, math, `.alog` I/O.
+- **API bridge (GPL, open, you distribute it):** a small module that imports `artisanlib`, runs a
+  WebSocket server, and maps messages ↔ `aw`/`aw.qmc` signals. Building blocks already exist in
+  Artisan — combine the **server pattern** of [weblcds.py](../src/artisanlib/weblcds.py) with the
+  **command-mapping pattern** of [wsport.py](../src/artisanlib/wsport.py).
+- **Your closed program:** a separate process (Electron/TS) talking to the bridge over the protocol.
+  Not a derivative → stays closed even when shipped to customers.
+
+### The 5 conditions that keep your closed part closed
+
+1. **Separate process.** Your code never imports the Python/GPL code in-process.
+2. **General, documented protocol.** Commands + telemetry, not raw Artisan internal data structures.
+3. **Complete source for the whole GPL side**, under GPL, no added restrictions (no NDA, no
+   redistribution ban).
+4. **Thin bridge, no secret sauce.** Since it's forced open, keep only transport + command mapping in
+   it; all IP lives on the closed side.
+5. **Separable works.** Ideally the API is usable by third-party clients — publish it as a real project.
+
+> **Residual risk:** the boundary is judged by *intimacy*, not merely "we used a socket." Exchanging
+> complex internal structures over a socket can still be deemed one combined work. Design the protocol
+> as a genuine public API to make the arm's-length position strong.
+
+## 6. Minimizing how much you must share
+
+Ranked by how much of *your own* code stays private:
+
+| Technique | You must open | Note |
+|-----------|---------------|------|
+| **Upstream the control API into Artisan** ⭐ | ~nothing of yours | The GPL-linked piece becomes an Artisan *feature*, community-maintained; you consume a released capability |
+| **SaaS / don't distribute** ⭐ | nothing (if users never get the binary) | GPLv3 network use ≠ conveying; host core+bridge server-side, ship only the closed client. Needs a hybrid (local device agent) because hardware is client-side |
+| **Require users to install Artisan themselves** | only the bridge | You don't distribute Artisan at all |
+| **Thin, value-free bridge** | the bridge (but it holds no IP) | Keep all value on the closed side |
+| **Use Artisan unmodified** | nothing extra | Every change you make to Artisan must be shared; make none |
+
+**Best combo:** upstream the control API + keep UI/logic closed across the process boundary + SaaS
+where the device topology allows → your product-code disclosure approaches zero.
+
+**The only full escape** (embed Artisan code in a closed, *distributed* desktop product): **buy a
+commercial license (Path B)**.
+
+## 7. The API contract (design starting point)
+
+Keep this a **general, documented API** — it doubles as the arm's-length evidence. Suggested surface,
+mapped to signals that already exist on `aw` / `aw.qmc`:
+
+### Telemetry (core → client, streamed)
+
+| Field | Source |
+|-------|--------|
+| `t` (elapsed s) | `aw.qmc.timex[-1]` |
+| `bt`, `et` | `aw.qmc.temp2[-1]`, `aw.qmc.temp1[-1]` |
+| `ror_bt`, `ror_et` | `aw.qmc.delta2[-1]`, `aw.qmc.delta1[-1]` |
+| `timeindex` (milestones) | `aw.qmc.timeindex` |
+| `events` | `aw.qmc.specialevents*` |
+| `state` | `flagon` (monitor) / `flagstart` (recording) |
+
+(Model the push shape on `updateWebLCDs`, [canvas.py:4361](../src/artisanlib/canvas.py#L4361).)
+
+### Commands (client → core)
+
+| Command | Maps to |
+|---------|---------|
+| `monitor(on\|off)` | `toggleMonitorSignal` |
+| `record(start\|stop)` | `toggleRecorderSignal` |
+| `mark(charge\|dry\|fcs\|fce\|scs\|sce\|drop\|cool)` | `markChargeSignal` / `markDRYSignal` / `markFCsSignal` / `markFCeSignal` / `markSCsSignal` / `markSCeSignal` / `markDropSignal` / `markCoolSignal` |
+| `event(type, value, [description])` | `recordextraevent()` ([main.py:11576](../src/artisanlib/main.py#L11576)) |
+| `slider(n, value)` | `moveslider` / `fireslideraction` |
+| `pid(on\|off\|sv=…)` | `PIDcontrol` API ([pid_control.py](../src/artisanlib/pid_control.py)) |
+| `profile(load\|save\|loadBackground, path)` | file I/O ([main.py fileSave/loadFile](../src/artisanlib/main.py#L17370)) |
+
+All control signals already exist and are invoked internally or via the narrow `wsport` device path —
+the bridge simply exposes them over a clean protocol. Emit signals (don't call widget methods directly)
+so everything stays on the GUI thread (see [doc 01 §3](01-architecture-overview.md)).
+
+### 7.1 Prototype implementation (built & verified in this repo)
+
+A working minimal bridge exists: [`artisanlib/api_bridge.py`](../src/artisanlib/api_bridge.py) plus a
+small hook in [`main.py`](../src/artisanlib/main.py) (`__slots__` entry, startup in `__init__`, shutdown
+in `closeEvent`). It is deliberately thin (transport + command mapping only) and, because it imports
+`artisanlib`, it lives on the **GPL/open side** of the boundary — exactly as intended.
+
+**Enable it** with an environment variable (no UI needed — ideal for the headless engine):
+
+```bash
+cd src
+ARTISAN_API_BRIDGE_PORT=8765 python artisan.py        # add QT_QPA_PLATFORM=offscreen to run headless
+# clients connect to ws://127.0.0.1:8765/ws
+```
+
+**Protocol** (JSON over WebSocket, `protocol: 1`):
+
+- On connect the server sends `{"type":"hello","protocol":1,"commands":[…],"milestones":[…],"interval_ms":250}`.
+- The client requests `{"cmd":"snapshot"}` (and does so on every (re)connect) to receive a full
+  `{"type":"snapshot", protocol, n, state, timex[], bt[], et[], ror_bt[], ror_et[], timeindex[8], events[], phases, background_loaded}`.
+- It streams `{"type":"telemetry", n, state:{monitoring,recording}, t, et, bt, ror_et, ror_bt, timeindex[8], phases:{tp,dry,mai,dev}, events_count, background_loaded}` at ~4 Hz (configurable).
+- Clients send commands: `monitor{on}`, `record{on}`, `mark{milestone}`, `event{type,value,description}`,
+  `slider{n,value}`, `pid{on,sv}`, `snapshot{}`, `profile{action,path}`, `config{interval_ms}`, `ping`;
+  each is `ack`-ed. Commands are marshalled to the GUI thread and mapped to existing `aw.qmc` signals.
+
+**Security model.** The server binds to **localhost only** and is off unless the env var is set. Because
+browsers can reach localhost, the bridge mitigates **cross-site WebSocket hijacking (CSWSH)**: any
+handshake carrying a browser `Origin` header is rejected unless that origin is allow-listed via
+`ARTISAN_API_BRIDGE_ORIGINS` (native clients send no Origin and are allowed). An optional shared secret
+`ARTISAN_API_BRIDGE_TOKEN` (client passes `?token=…`) adds authentication. Commands are input-validated
+(bounded slider index / event type, finite numeric values, capped description length).
+
+**Verified** (headless / offscreen, no hardware): hello handshake; telemetry streaming; a full
+control round-trip in **both** directions (`monitor on → monitoring=true`, `monitor off →
+monitoring=false`); all commands acked; **CSWSH** — a foreign-`Origin` handshake is rejected (403)
+while a native client is accepted; and clean `start()`/`stop()` lifecycle. Log confirms
+`APIBridge listening on ws://127.0.0.1:8765/ws`.
+
+> ⚠️ **Headless caveat found during verification.** Some actions open **modal dialogs** (e.g. `record`
+> / START can trigger a reset/confirmation prompt when a profile is loaded — [canvas.py:14558](../src/artisanlib/canvas.py#L14558)).
+> A modal dialog **blocks the GUI thread**, which stalls telemetry. For a real headless deployment you
+> must run Artisan configured to suppress such prompts (preload settings/profile, disable confirmations)
+> — or have the bridge avoid commands that can prompt. This is a *deployment* concern, not a bridge bug.
+
+## 8. Packaging
+
+- Package the Python core+bridge with PyInstaller (Artisan already ships specs — see
+  [doc 06 §7](06-running-testing-debugging.md)).
+- The closed client (Electron) **spawns** that binary as a child process and connects to
+  `ws://127.0.0.1:<port>`.
+- Distribute as **separate programs** (mere aggregation): the GPL core+bridge openly (ideally a public
+  repo / upstream PR), the closed client on its own.
+
+## 9. What NOT to do
+
+- ❌ Distribute a derivative work closed-source because "I didn't ship Artisan separately." Distributing
+  *your* derivative is distributing GPL material.
+- ❌ A "thin bridge" that in-process loads your closed code — that links your code to GPL → derivative.
+  The boundary must be process + protocol, not a trick.
+- ❌ Ship a GPL binary without offering its complete corresponding source.
+- ❌ Rebrand/rename to pretend a derivative isn't a derivative.
+- ❌ Port `canvas.py`/`comm.py` line-by-line to another language and call it "new" — translation is a
+  derivative work.
+
+## 10. Bottom line
+
+- **Your plan is sound:** open-source the API/bridge (the GPL-linked part), keep your UI/logic closed in
+  a separate process talking over a protocol. Compliant, and it preserves Artisan's device moat.
+- Hold the **5 boundary conditions** (esp. separate process + general protocol + thin bridge).
+- To share even less: **upstream the API** and/or go **SaaS**. To share nothing while shipping a closed
+  embedded desktop product: **commercial license**.
+
+---
+
+[← Back to index](README.md)
