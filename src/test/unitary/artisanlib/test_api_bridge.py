@@ -309,6 +309,12 @@ def test_profile_load_background() -> None:
     bridge._dispatch({'cmd': 'profile', 'action': 'loadBackground', 'path': 'C:/roasts/bg.alog'})
     _aw(bridge).loadBackgroundSignal.emit.assert_called_once_with('C:/roasts/bg.alog', True)
 
+def test_profile_save_falls_back_to_curfile() -> None:
+    bridge = _make_bridge()
+    _aw(bridge).curFile = 'C:/roasts/last.alog'
+    bridge._dispatch({'cmd': 'profile', 'action': 'save'})
+    _aw(bridge).fileSave.assert_called_once_with('C:/roasts/last.alog')
+
 def test_profile_unknown_action_is_noop() -> None:
     bridge = _make_bridge()
     bridge._dispatch({'cmd': 'profile', 'action': 'bogus'})
