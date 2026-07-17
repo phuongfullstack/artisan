@@ -350,6 +350,59 @@ async def _client_scenario(port: int) -> None:
     assert rejected, 'foreign-Origin connection was not rejected'
 
 
+
+# --- config ------------------------------------------------------------------------------------
+
+def test_default_push_rate_is_4hz() -> None:
+    assert _make_bridge()._interval_ms == 250
+
+def test_config_sets_interval() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'config', 'interval_ms': 100})
+    assert bridge._interval_ms == 100
+
+def test_config_clamps_interval() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'config', 'interval_ms': 999999})
+    assert bridge._interval_ms == 5000
+    bridge._dispatch({'cmd': 'config', 'interval_ms': 1})
+    assert bridge._interval_ms == 50
+
+def test_config_ignores_non_numeric() -> None:
+    bridge = _make_bridge()
+    before = bridge._interval_ms
+    bridge._dispatch({'cmd': 'config', 'interval_ms': 'fast'})
+    assert bridge._interval_ms == before
+
+
+# --- integration: real server + real client ------------------------------------------------------
+
+async def _client_scenario(port: int) -> None:
+    import websockets
+    uri = f'ws://127.0.0.1:{port}/ws'
+    # a native client (no Origin header) is accepted and receives the hello handshake
+    async with websockets.connect(uri) as ws:
+        hello = json.loads(await asyncio.wait_for(ws.recv(), 5))
+        assert hello['type'] == 'hello'
+        assert set(_COMMANDS) <= set(hello['commands'])
+        await ws.send(json.dumps({'cmd': 'ping'}))
+        ack = json.loads(await asyncio.wait_for(ws.recv(), 5))
+        assert ack == {'type': 'ack', 'cmd': 'ping'}
+        # NOTE: the snapshot round-trip is covered by unit tests (test_snapshot_shape,
+        # test_push_snapshot_*). It cannot be asserted here: snapshot is dispatched via a
+        # queued Qt signal delivered on the GUI thread, and asyncio.run() blocks that thread
+        # in-process. The full cross-thread path is exercised by the Plan 6 E2E "golden roast".
+    # a browser-like foreign Origin is rejected (CSWSH mitigation)
+    rejected = False
+    try:
+        async with websockets.connect(
+                uri, additional_headers={'Origin': 'http://evil.example'}) as ws:
+            await asyncio.wait_for(ws.recv(), 5)
+    except Exception:  # pylint: disable=broad-except
+        rejected = True
+    assert rejected, 'foreign-Origin connection was not rejected'
+
+
 def test_integration_server_roundtrip() -> None:
     bridge = _make_bridge(port=_free_port())
     assert bridge.start() is True

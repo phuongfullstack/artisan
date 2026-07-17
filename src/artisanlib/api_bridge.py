@@ -77,7 +77,7 @@ class APIBridge(QObject):
     commandSignal = pyqtSignal(object)
 
     def __init__(self, aw:'ApplicationWindow', port:int, host:str = '127.0.0.1',
-                 interval_ms:int = 500) -> None:
+                 interval_ms:int = 250) -> None:
         super().__init__(aw)
         self.aw = aw
         self._host:str = host
@@ -373,6 +373,8 @@ class APIBridge(QObject):
                 self._pid(payload)
             elif cmd == 'profile':
                 self._profile(payload)
+            elif cmd == 'config':
+                self._config(payload)
         except Exception as e: # pylint: disable=broad-except
             _log.exception(e)
 
@@ -428,3 +430,13 @@ class APIBridge(QObject):
             self.aw.loadBackgroundSignal.emit(path, True) # queued -> loads on the GUI thread
         else:
             _log.warning('APIBridge: unknown profile action %r', action)
+
+    def _config(self, payload:dict[str, Any]) -> None:
+        if 'interval_ms' in payload:
+            try:
+                ms = int(payload['interval_ms'])
+            except (ValueError, TypeError):
+                return
+            self._interval_ms = max(50, min(5000, ms)) # clamp to a sane range
+            if self._timer is not None:
+                self._timer.setInterval(self._interval_ms)
