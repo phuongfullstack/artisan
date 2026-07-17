@@ -167,6 +167,7 @@ if TYPE_CHECKING:
     from types import TracebackType
     from artisanlib.atypes import ExtraDeviceSettings, Palette # pylint: disable=unused-import
     from artisanlib.scale import ScaleSpec
+    from artisanlib.api_bridge import APIBridge # pylint: disable=unused-import
     from artisanlib.roast_properties import editGraphDlg # pylint: disable=unused-import
     from artisanlib.comparator import roastCompareDlg # pylint: disable=unused-import
     from artisanlib.wheels import WheelDlg # pylint: disable=unused-import
@@ -1526,7 +1527,7 @@ class ApplicationWindow(QMainWindow):
         'minieventleft', 'minieventright', 'notificationManager', 'notificationsflag', 'ntb', 'pdf_page_layout', 'pdf_rendering', 'productionPDFAction',
         'rankingPDFAction', 'roastReportMenu', 'roastReportPDFAction', 'saveAsThemeAction', 'sliderGrp12', 'sliderGrp34', 'sliderGrpBox1x', 'sliderGrpBox2x', 'sliderGrpBox3x', 'sliderGrpBox4x',
         'small_button_min_width_str', 'standard_button_min_width_px', 'tiny_button_min_width_str', 'recording_version', 'recording_revision', 'recording_build',
-        'lastIOResult', 'lastArtisanResult', 'max_palettes', 'palette_entries', 'eventsliders', 'defaultSettings', 'zoomInShortcut', 'zoomOutShortcut',
+        'lastIOResult', 'lastArtisanResult', 'max_palettes', 'palette_entries', 'eventsliders', 'defaultSettings', 'zoomInShortcut', 'zoomOutShortcut', 'commandPaletteShortcut', 'api_bridge',
         'summarystatstypes_default', 'summarystatstypes','summarystats_startup', 'summarystatsfontsize', 'bbp_total_time','bbp_bottom_temp','bbp_begin_to_bottom_time','bbp_bottom_to_charge_time',
         'bbp_begin_to_bottom_ror', 'bbp_bottom_to_charge_ror', 'bbp_time_added_from_prev', 'bbp_begin', 'bbp_endroast_epoch_msec', 'bbp_endevents',
         'bbp_dropevents', 'bbp_dropbt', 'bbp_dropet', 'bbp_drop_to_end', 'schedule_day_filter', 'schedule_user_filter', 'schedule_machine_filter',
@@ -4358,6 +4359,22 @@ class ApplicationWindow(QMainWindow):
         self.zoomOutShortcut = QShortcut(QKeySequence.StandardKey.ZoomOut, self)
         self.zoomOutShortcut.activated.connect(self.zoomOut)
 
+        # Command palette: fuzzy find & run any menu action (see artisanlib/command_palette.py)
+        self.commandPaletteShortcut = QShortcut(QKeySequence('Ctrl+Shift+P'), self)
+        self.commandPaletteShortcut.activated.connect(self.showCommandPalette)
+
+        # Optional external control/telemetry API bridge (see artisanlib/api_bridge.py).
+        # Enabled only when env var ARTISAN_API_BRIDGE_PORT=<port> is set (headless / external-UI use).
+        self.api_bridge:APIBridge|None = None
+        _api_bridge_port = os.environ.get('ARTISAN_API_BRIDGE_PORT')
+        if _api_bridge_port:
+            try:
+                from artisanlib import api_bridge as _api_bridge_mod
+                self.api_bridge = _api_bridge_mod.APIBridge(self, int(_api_bridge_port))
+                self.api_bridge.start()
+            except Exception as e:  # pylint: disable=broad-except
+                _log.exception(e)
+
 
     # checks a builds signature using the public key
     def app_signature_valid(self) -> bool:
@@ -4373,6 +4390,17 @@ class ApplicationWindow(QMainWindow):
             _log.exception(e)
         _log.error('app signature invalid')
         return False
+
+    def showCommandPalette(self) -> None:
+        # opens the fuzzy command palette (Ctrl+Shift+P); created fresh each time
+        try:
+            from artisanlib.command_palette import CommandPalette
+            palette = CommandPalette(self)
+            palette.show()
+            palette.raise_()
+            palette.activateWindow()
+        except Exception as e:  # pylint: disable=broad-except
+            _log.exception(e)
 
     def create_file_menu(self, ui_mode:UI_MODE) -> QMenu:
         file_menu = QMenu(f"&{QApplication.translate('Menu', 'File')}")
@@ -20215,6 +20243,9 @@ class ApplicationWindow(QMainWindow):
     @override
     def closeEvent(self, a0:'QCloseEvent|None' = None) -> None:
         res = self.closeApp()
+        if res and self.api_bridge is not None:
+            self.api_bridge.stop()
+            self.api_bridge = None
         if a0 is not None:
             if res:
                 a0.accept()

@@ -1,0 +1,243 @@
+"""Unit and integration tests for artisanlib.api_bridge.
+
+Unit tests cover the pure logic and safety of the bridge with mocks (no network):
+command parsing, CSWSH/token authentication, telemetry collection, milestone
+mapping, and command input-validation / dispatch.
+
+The integration test starts the real WebSocket server on a free port, connects a
+real client, and checks the handshake, an ack round-trip and CSWSH rejection,
+then tears the server down. It runs its own event loop via asyncio.run so it does
+not depend on any pytest-asyncio configuration.
+"""
+
+import os
+import json
+import socket
+import asyncio
+from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
+
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+
+from PyQt6.QtCore import QObject
+from PyQt6.QtWidgets import QApplication
+
+from artisanlib.api_bridge import APIBridge, _COMMANDS, _MARK_MILESTONES
+
+
+@pytest.fixture(scope='module', autouse=True)
+def qapp() -> Any:
+    # a single QApplication is required to instantiate the QObject-based bridge
+    return QApplication.instance() or QApplication([])
+
+
+def _free_port() -> int:
+    s = socket.socket()
+    s.bind(('127.0.0.1', 0))
+    port = int(s.getsockname()[1])
+    s.close()
+    return port
+
+
+def _make_bridge(port: int = 0) -> APIBridge:
+    aw: Any = QObject()  # serves as the parent QObject and the app reference
+    qmc = MagicMock()
+    qmc.flagon = False
+    qmc.flagstart = False
+    qmc.timex = [1.0, 2.0]
+    qmc.temp1 = [180.0, 181.0]
+    qmc.temp2 = [90.0, 91.0]
+    qmc.delta1 = [1.0, 1.1]
+    qmc.delta2 = [2.0, 2.1]
+    qmc.timeindex = [-1, 0, 0, 0, 0, 0, 0, 0]
+    qmc.specialevents = []
+    aw.qmc = qmc
+    aw.moveslider = MagicMock()
+    aw.fireslideraction = MagicMock()
+    aw.pidcontrol = MagicMock()
+    return APIBridge(aw, port or _free_port())
+
+
+def _aw(bridge: APIBridge) -> Any:
+    # the bridge's aw is a mock in tests; return it as Any so mock assertions type-check
+    return bridge.aw
+
+
+def _request(origin: 'str|None' = None, token: 'str|None' = None) -> Any:
+    req = MagicMock()
+    req.headers.get.return_value = origin
+    req.query.get.return_value = token
+    return req
+
+
+# --- command parsing -----------------------------------------------------------------------------
+
+def test_parse_command_valid() -> None:
+    assert APIBridge._parse_command('{"cmd":"monitor","on":true}') == {'cmd': 'monitor', 'on': True}
+
+def test_parse_command_invalid_json() -> None:
+    assert APIBridge._parse_command('not json') is None
+
+def test_parse_command_unknown_cmd() -> None:
+    assert APIBridge._parse_command('{"cmd":"launch_missiles"}') is None
+
+def test_parse_command_non_dict() -> None:
+    assert APIBridge._parse_command('[1, 2, 3]') is None
+
+
+# --- authentication (CSWSH mitigation + token) ---------------------------------------------------
+
+def test_auth_no_origin_allowed() -> None:
+    assert _make_bridge()._auth_ok(_request(origin=None)) is True
+
+def test_auth_foreign_origin_rejected() -> None:
+    assert _make_bridge()._auth_ok(_request(origin='http://evil.example')) is False
+
+def test_auth_allow_listed_origin(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv('ARTISAN_API_BRIDGE_ORIGINS', 'http://good.example, http://ok.example')
+    bridge = _make_bridge()
+    assert bridge._auth_ok(_request(origin='http://good.example')) is True
+    assert bridge._auth_ok(_request(origin='http://evil.example')) is False
+
+def test_auth_token_required(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv('ARTISAN_API_BRIDGE_TOKEN', 'secret')
+    bridge = _make_bridge()
+    assert bridge._auth_ok(_request(token=None)) is False
+    assert bridge._auth_ok(_request(token='wrong')) is False
+    assert bridge._auth_ok(_request(token='secret')) is True
+
+
+# --- telemetry -----------------------------------------------------------------------------------
+
+def test_collect_shape() -> None:
+    t = _make_bridge()._collect()
+    assert t['type'] == 'telemetry'
+    assert t['et'] == 181.0 and t['bt'] == 91.0
+    assert t['ror_et'] == 1.1 and t['ror_bt'] == 2.1
+    assert t['state'] == {'monitoring': False, 'recording': False}
+    assert t['timeindex'] == [-1, 0, 0, 0, 0, 0, 0, 0]
+    assert t['events'] == 0
+
+def test_last_empty_is_none() -> None:
+    assert APIBridge._last([]) is None
+    assert APIBridge._last([1.0, 2.0]) == 2.0
+
+
+# --- milestone mapping ---------------------------------------------------------------------------
+
+def test_mark_charge() -> None:
+    bridge = _make_bridge()
+    bridge._mark('charge')
+    _aw(bridge).qmc.markChargeSignal.emit.assert_called_once_with(False)
+
+def test_mark_all_milestones_covered() -> None:
+    # every advertised milestone must be handled (no silently-ignored verb)
+    assert set(_MARK_MILESTONES) == {'charge', 'tp', 'dry', 'fcs', 'fce', 'scs', 'sce', 'drop', 'cool'}
+
+def test_mark_unknown_is_noop() -> None:
+    bridge = _make_bridge()
+    bridge._mark('bogus')
+    _aw(bridge).qmc.markChargeSignal.emit.assert_not_called()
+
+
+# --- dispatch: control + input validation --------------------------------------------------------
+
+def test_dispatch_monitor_toggles_when_state_differs() -> None:
+    bridge = _make_bridge()
+    _aw(bridge).qmc.flagon = False
+    bridge._dispatch({'cmd': 'monitor', 'on': True})
+    _aw(bridge).qmc.toggleMonitorSignal.emit.assert_called_once()
+
+def test_dispatch_monitor_noop_when_already_in_state() -> None:
+    bridge = _make_bridge()
+    _aw(bridge).qmc.flagon = True
+    bridge._dispatch({'cmd': 'monitor', 'on': True})
+    _aw(bridge).qmc.toggleMonitorSignal.emit.assert_not_called()
+
+def test_dispatch_record_toggles() -> None:
+    bridge = _make_bridge()
+    _aw(bridge).qmc.flagstart = False
+    bridge._dispatch({'cmd': 'record', 'on': True})
+    _aw(bridge).qmc.toggleRecorderSignal.emit.assert_called_once()
+
+def test_dispatch_slider_valid() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'slider', 'n': 2, 'value': 50})
+    _aw(bridge).moveslider.assert_called_once_with(2, 50.0)
+    _aw(bridge).fireslideraction.assert_called_once_with(2)
+
+def test_dispatch_slider_index_out_of_range() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'slider', 'n': 99, 'value': 50})
+    _aw(bridge).moveslider.assert_not_called()
+
+def test_dispatch_slider_nonfinite_value() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'slider', 'n': 0, 'value': float('inf')})
+    _aw(bridge).moveslider.assert_not_called()
+
+def test_dispatch_event_valid() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'event', 'type': 0, 'value': 50, 'description': 'gas'})
+    _aw(bridge).qmc.EventRecordAction.assert_called_once()
+
+def test_dispatch_event_type_out_of_range() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'event', 'type': 99, 'value': 50})
+    _aw(bridge).qmc.EventRecordAction.assert_not_called()
+
+def test_dispatch_event_caps_description_length() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'event', 'type': 0, 'value': 1, 'description': 'x' * 500})
+    _args, kwargs = _aw(bridge).qmc.EventRecordAction.call_args
+    assert len(kwargs['eventdescription']) == 200
+
+def test_dispatch_pid_on_and_sv() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'pid', 'on': True, 'sv': 180})
+    _aw(bridge).pidcontrol.setSV.assert_called_once_with(180.0)
+    _aw(bridge).pidcontrol.pidOn.assert_called_once()
+
+def test_dispatch_pid_nonfinite_sv_ignored() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'pid', 'sv': float('nan')})
+    _aw(bridge).pidcontrol.setSV.assert_not_called()
+
+def test_dispatch_ping_is_noop() -> None:
+    _make_bridge()._dispatch({'cmd': 'ping'})  # must not raise
+
+
+# --- integration: real server + real client ------------------------------------------------------
+
+async def _client_scenario(port: int) -> None:
+    import websockets
+    uri = f'ws://127.0.0.1:{port}/ws'
+    # a native client (no Origin header) is accepted and receives the hello handshake
+    async with websockets.connect(uri) as ws:
+        hello = json.loads(await asyncio.wait_for(ws.recv(), 5))
+        assert hello['type'] == 'hello'
+        assert set(_COMMANDS) <= set(hello['commands'])
+        await ws.send(json.dumps({'cmd': 'ping'}))
+        ack = json.loads(await asyncio.wait_for(ws.recv(), 5))
+        assert ack == {'type': 'ack', 'cmd': 'ping'}
+    # a browser-like foreign Origin is rejected (CSWSH mitigation)
+    rejected = False
+    try:
+        async with websockets.connect(
+                uri, additional_headers={'Origin': 'http://evil.example'}) as ws:
+            await asyncio.wait_for(ws.recv(), 5)
+    except Exception:  # pylint: disable=broad-except
+        rejected = True
+    assert rejected, 'foreign-Origin connection was not rejected'
+
+
+def test_integration_server_roundtrip() -> None:
+    bridge = _make_bridge(port=_free_port())
+    assert bridge.start() is True
+    try:
+        asyncio.run(_client_scenario(bridge._port))
+    finally:
+        bridge.stop()
+    assert bridge._thread is None  # clean shutdown
