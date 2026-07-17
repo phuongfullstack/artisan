@@ -1,0 +1,310 @@
+#
+# ABOUT
+# API Bridge for Artisan
+#
+# A small, general, documented WebSocket API that exposes Artisan's live roast telemetry and a set of
+# control commands to a SEPARATE external process (e.g. a custom UI). It lets Artisan run as an open
+# "core engine" behind an arm's-length protocol so that another program can drive it without importing
+# artisanlib. This module itself imports artisanlib and is therefore, like the rest of Artisan, GPL;
+# it is kept deliberately thin (transport plus command mapping only).
+#
+# It reuses two patterns already present in Artisan: the aiohttp WebSocket server lifecycle of
+# weblcds.py (start/stop on a background asyncio loop) and the "message to aw.qmc signal" control
+# mapping of wsport.py.
+#
+# Threading: the aiohttp server runs its own asyncio loop on a daemon thread. Incoming commands are
+# marshalled to the GUI thread via commandSignal (a queued connection) so Qt and the roast model are
+# only ever touched from the GUI thread. Telemetry is collected by a QTimer on the GUI thread and
+# handed to the loop for broadcasting.
+#
+# Security: the server binds to localhost only and is disabled by default (enabled via the env var
+# ARTISAN_API_BRIDGE_PORT). To mitigate cross-site WebSocket hijacking, connections carrying a browser
+# Origin header are rejected unless that origin is allow-listed via ARTISAN_API_BRIDGE_ORIGINS
+# (comma-separated). An optional shared secret ARTISAN_API_BRIDGE_TOKEN, passed by the client as the
+# query parameter ?token=..., adds authentication. Do not bind the server to a public interface.
+#
+# LICENSE
+# This program or module is free software: you can redistribute it and/or
+# modify it under the terms of the GNU General Public License as published
+# by the Free Software Foundation, either version 2 of the License, or
+# version 3 of the License, or (at your option) any later version. It is
+# provided for educational purposes and is distributed in the hope that
+# it will be useful, but WITHOUT ANY WARRANTY; without even the implied
+# warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See
+# the GNU General Public License for more details.
+
+import os
+import json
+import math
+import asyncio
+import logging
+from threading import Thread
+from contextlib import suppress
+from typing import Final, Any, TYPE_CHECKING
+
+from aiohttp import web, WSMsgType
+
+from PyQt6.QtCore import QObject, QTimer, pyqtSignal, pyqtSlot
+
+if TYPE_CHECKING:
+    from aiohttp.web import Request # pylint: disable=unused-import
+    from artisanlib.main import ApplicationWindow # pylint: disable=unused-import
+
+
+_log: Final[logging.Logger] = logging.getLogger(__name__)
+
+# the roast milestones exposed by the "mark" command; all mark signals take a single bool argument
+# except markTP which takes none. Order mirrors qmc.timeindex (see docs/02-data-model-and-sampling.md).
+_MARK_MILESTONES: Final[frozenset[str]] = frozenset(
+    {'charge', 'tp', 'dry', 'fcs', 'fce', 'scs', 'sce', 'drop', 'cool'})
+
+# the accepted command verbs; anything else is ignored
+_COMMANDS: Final[list[str]] = [
+    'monitor', 'record', 'mark', 'event', 'slider', 'pid', 'ping']
+
+
+class APIBridge(QObject):
+    """Exposes Artisan telemetry and control over a local WebSocket. Lives on the GUI thread."""
+
+    __slots__ = [ 'aw', '_host', '_port', '_interval_ms', '_token', '_allowed_origins',
+                  '_loop', '_thread', '_runner', '_clients', '_timer' ]
+
+    # emitted from the asyncio server thread; delivered (queued) on the GUI thread to _dispatch
+    commandSignal = pyqtSignal(object)
+
+    def __init__(self, aw:'ApplicationWindow', port:int, host:str = '127.0.0.1',
+                 interval_ms:int = 500) -> None:
+        super().__init__(aw)
+        self.aw = aw
+        self._host:str = host
+        self._port:int = port
+        self._interval_ms:int = interval_ms
+        # CSWSH / auth guards, configured via environment (see module header)
+        self._token:str|None = os.environ.get('ARTISAN_API_BRIDGE_TOKEN') or None
+        self._allowed_origins:frozenset[str] = frozenset(
+            o.strip() for o in os.environ.get('ARTISAN_API_BRIDGE_ORIGINS', '').split(',') if o.strip())
+        self._loop:asyncio.AbstractEventLoop|None = None       # asyncio loop (background thread)
+        self._thread:Thread|None = None                        # thread running the asyncio loop
+        self._runner:web.AppRunner|None = None                 # aiohttp runner (for cleanup)
+        self._clients:set[web.WebSocketResponse] = set()       # connected clients (asyncio thread)
+        self._timer:QTimer|None = None                         # telemetry timer (GUI thread)
+        self.commandSignal.connect(self._dispatch)
+
+    # --- lifecycle (mirrors weblcds.WebView) ------------------------------------------------------
+
+    @staticmethod
+    def _run_loop(loop:asyncio.AbstractEventLoop) -> None:
+        asyncio.set_event_loop(loop)
+        try:
+            loop.run_forever()
+            for task in asyncio.all_tasks(loop):
+                task.cancel()
+            for t in [t for t in asyncio.all_tasks(loop) if not (t.done() or t.cancelled())]:
+                with suppress(asyncio.CancelledError):
+                    loop.run_until_complete(t)
+        except Exception as e: # pylint: disable=broad-except
+            _log.exception(e)
+        finally:
+            loop.close()
+
+    def start(self) -> bool:
+        """Start the WebSocket server and the telemetry timer. Returns True on success."""
+        try:
+            self._loop = asyncio.new_event_loop()
+            self._thread = Thread(target=self._run_loop, args=(self._loop,), daemon=True)
+            self._thread.start()
+            asyncio.run_coroutine_threadsafe(self._startup(), self._loop).result()
+            self._timer = QTimer(self)
+            self._timer.timeout.connect(self._push_telemetry)
+            self._timer.start(self._interval_ms)
+            _log.info('APIBridge listening on ws://%s:%s/ws', self._host, self._port)
+            return True
+        except Exception as e: # pylint: disable=broad-except
+            _log.exception(e)
+            self.stop()
+            return False
+
+    def stop(self) -> None:
+        """Stop the telemetry timer, shut down the server and join the background thread."""
+        if self._timer is not None:
+            self._timer.stop()
+            self._timer = None
+        if self._loop is not None:
+            if self._runner is not None:
+                with suppress(Exception):
+                    asyncio.run_coroutine_threadsafe(self._runner.cleanup(), self._loop).result()
+                self._runner = None
+            self._loop.call_soon_threadsafe(self._loop.stop)
+            self._loop = None
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+            self._thread = None
+        self._clients.clear()
+
+    # --- aiohttp server (runs on the asyncio thread) ----------------------------------------------
+
+    async def _startup(self) -> None:
+        app = web.Application()
+        app.add_routes([web.get('/ws', self._ws_handler)])
+        self._runner = web.AppRunner(app)
+        await self._runner.setup()
+        await web.TCPSite(self._runner, self._host, self._port).start()
+
+    def _auth_ok(self, request:'Request') -> bool:
+        # Mitigate cross-site WebSocket hijacking: browsers always send an Origin header on the
+        # handshake, native clients do not. Reject any browser origin that is not allow-listed.
+        origin = request.headers.get('Origin')
+        if origin is not None and origin not in self._allowed_origins:
+            _log.warning('APIBridge: rejected connection from origin %r', origin)
+            return False
+        # Optional shared-secret token
+        if self._token is not None and request.query.get('token') != self._token:
+            _log.warning('APIBridge: rejected connection with missing/invalid token')
+            return False
+        return True
+
+    async def _ws_handler(self, request:'Request') -> 'web.StreamResponse':
+        if not self._auth_ok(request):
+            return web.Response(status=403, text='forbidden')
+        ws:web.WebSocketResponse = web.WebSocketResponse(heartbeat=30)
+        await ws.prepare(request)
+        self._clients.add(ws)
+        with suppress(Exception):
+            await ws.send_json({'type': 'hello', 'commands': _COMMANDS,
+                                'milestones': sorted(_MARK_MILESTONES)})
+        try:
+            async for msg in ws:
+                if msg.type == WSMsgType.TEXT:
+                    payload = self._parse_command(msg.data)
+                    if payload is not None:
+                        self.commandSignal.emit(payload) # -> GUI thread (queued)
+                        with suppress(Exception):
+                            await ws.send_json({'type': 'ack', 'cmd': payload.get('cmd')})
+                elif msg.type == WSMsgType.ERROR:
+                    _log.error('APIBridge websocket error: %s', ws.exception())
+        except Exception as e: # pylint: disable=broad-except
+            _log.exception(e)
+        finally:
+            self._clients.discard(ws)
+        return ws
+
+    @staticmethod
+    def _parse_command(data:str) -> dict[str, Any]|None:
+        # parse one text frame; return the payload only if it is a known command
+        try:
+            payload = json.loads(data)
+        except (ValueError, TypeError):
+            return None
+        if isinstance(payload, dict) and payload.get('cmd') in _COMMANDS:
+            return payload
+        return None
+
+    async def _broadcast(self, data:dict[str, Any]) -> None:
+        dead = []
+        for ws in list(self._clients):
+            try:
+                await ws.send_json(data)
+            except Exception: # pylint: disable=broad-except
+                dead.append(ws)
+        for ws in dead:
+            self._clients.discard(ws)
+
+    # --- telemetry (collected on the GUI thread) --------------------------------------------------
+
+    @staticmethod
+    def _last(seq:list[Any]) -> float|None:
+        return seq[-1] if seq else None
+
+    def _collect(self) -> dict[str, Any]:
+        qmc = self.aw.qmc
+        return {
+            'type': 'telemetry',
+            'state': {'monitoring': bool(qmc.flagon), 'recording': bool(qmc.flagstart)},
+            't': self._last(qmc.timex),
+            'et': self._last(qmc.temp1),
+            'bt': self._last(qmc.temp2),
+            'ror_et': self._last(qmc.delta1),
+            'ror_bt': self._last(qmc.delta2),
+            'timeindex': list(qmc.timeindex),
+            'events': len(qmc.specialevents),
+        }
+
+    def _push_telemetry(self) -> None:
+        loop = self._loop
+        if loop is None or not self._clients: # benign fast-path read; broadcast runs on the loop
+            return
+        try:
+            data = self._collect() # read the model on the GUI thread
+            asyncio.run_coroutine_threadsafe(self._broadcast(data), loop)
+        except Exception as e: # pylint: disable=broad-except
+            _log.exception(e)
+
+    # --- command dispatch (runs on the GUI thread via the queued signal) --------------------------
+
+    @pyqtSlot(object)
+    def _dispatch(self, payload:dict[str, Any]) -> None:
+        cmd = payload.get('cmd')
+        try:
+            if cmd == 'ping':
+                return
+            if cmd == 'monitor':
+                if bool(payload.get('on', True)) != bool(self.aw.qmc.flagon):
+                    self.aw.qmc.toggleMonitorSignal.emit()
+            elif cmd == 'record':
+                if bool(payload.get('on', True)) != bool(self.aw.qmc.flagstart):
+                    self.aw.qmc.toggleRecorderSignal.emit()
+            elif cmd == 'mark':
+                self._mark(str(payload.get('milestone', '')).lower())
+            elif cmd == 'event':
+                etype = int(payload.get('type', 4))
+                value = float(payload.get('value', 0))
+                if not 0 <= etype <= 4 or not math.isfinite(value):
+                    _log.warning('APIBridge: invalid event type/value: %r/%r', etype, value)
+                    return
+                self.aw.qmc.EventRecordAction(
+                    extraevent=None, eventtype=etype, eventvalue=value,
+                    eventdescription=str(payload.get('description', ''))[:200])
+            elif cmd == 'slider':
+                n = int(payload.get('n', -1))
+                value = float(payload.get('value', 0))
+                if not 0 <= n <= 3 or not math.isfinite(value):
+                    _log.warning('APIBridge: invalid slider index/value: %r/%r', n, value)
+                    return
+                self.aw.moveslider(n, value)
+                self.aw.fireslideraction(n)
+            elif cmd == 'pid':
+                self._pid(payload)
+        except Exception as e: # pylint: disable=broad-except
+            _log.exception(e)
+
+    def _mark(self, milestone:str) -> None:
+        qmc = self.aw.qmc
+        table = {
+            'charge': lambda: qmc.markChargeSignal.emit(False),
+            'tp': lambda: qmc.markTPSignal.emit(), # noqa: PLW0108 # bare .emit trips mypy no-untyped-call
+            'dry': lambda: qmc.markDRYSignal.emit(False),
+            'fcs': lambda: qmc.markFCsSignal.emit(False),
+            'fce': lambda: qmc.markFCeSignal.emit(False),
+            'scs': lambda: qmc.markSCsSignal.emit(False),
+            'sce': lambda: qmc.markSCeSignal.emit(False),
+            'drop': lambda: qmc.markDropSignal.emit(False),
+            'cool': lambda: qmc.markCoolSignal.emit(False),
+        }
+        fn = table.get(milestone)
+        if fn is not None:
+            fn()
+        else:
+            _log.warning('APIBridge: unknown milestone %r', milestone)
+
+    def _pid(self, payload:dict[str, Any]) -> None:
+        pidcontrol = getattr(self.aw, 'pidcontrol', None)
+        if pidcontrol is None:
+            return
+        if 'sv' in payload:
+            sv = float(payload['sv'])
+            if math.isfinite(sv):
+                pidcontrol.setSV(sv)
+        if payload.get('on') is True:
+            pidcontrol.pidOn()
+        elif payload.get('on') is False:
+            pidcontrol.pidOff()
