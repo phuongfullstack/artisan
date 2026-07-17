@@ -86,6 +86,14 @@ def test_parse_command_unknown_cmd() -> None:
 def test_parse_command_non_dict() -> None:
     assert APIBridge._parse_command('[1, 2, 3]') is None
 
+def test_hello_shape() -> None:
+    hello = _make_bridge()._hello()
+    assert hello['type'] == 'hello'
+    assert hello['protocol'] == 1
+    assert set(hello['commands']) >= {'snapshot', 'profile', 'config', 'monitor', 'ping'}
+    assert sorted(hello['milestones']) == sorted(_MARK_MILESTONES)
+    assert isinstance(hello['interval_ms'], int)
+
 
 # --- authentication (CSWSH mitigation + token) ---------------------------------------------------
 

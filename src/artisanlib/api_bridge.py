@@ -58,9 +58,13 @@ _log: Final[logging.Logger] = logging.getLogger(__name__)
 _MARK_MILESTONES: Final[frozenset[str]] = frozenset(
     {'charge', 'tp', 'dry', 'fcs', 'fce', 'scs', 'sce', 'drop', 'cool'})
 
+# protocol version advertised in the hello/snapshot frames; clients refuse a mismatched major
+PROTOCOL_VERSION: Final[int] = 1
+
 # the accepted command verbs; anything else is ignored
 _COMMANDS: Final[list[str]] = [
-    'monitor', 'record', 'mark', 'event', 'slider', 'pid', 'ping']
+    'monitor', 'record', 'mark', 'event', 'slider', 'pid',
+    'snapshot', 'profile', 'config', 'ping']
 
 
 class APIBridge(QObject):
@@ -163,6 +167,11 @@ class APIBridge(QObject):
             return False
         return True
 
+    def _hello(self) -> dict[str, Any]:
+        """The handshake frame: protocol version, available commands, milestones, push interval."""
+        return {'type': 'hello', 'protocol': PROTOCOL_VERSION, 'commands': _COMMANDS,
+                'milestones': sorted(_MARK_MILESTONES), 'interval_ms': self._interval_ms}
+
     async def _ws_handler(self, request:'Request') -> 'web.StreamResponse':
         if not self._auth_ok(request):
             return web.Response(status=403, text='forbidden')
@@ -170,8 +179,7 @@ class APIBridge(QObject):
         await ws.prepare(request)
         self._clients.add(ws)
         with suppress(Exception):
-            await ws.send_json({'type': 'hello', 'commands': _COMMANDS,
-                                'milestones': sorted(_MARK_MILESTONES)})
+            await ws.send_json(self._hello())
         try:
             async for msg in ws:
                 if msg.type == WSMsgType.TEXT:
