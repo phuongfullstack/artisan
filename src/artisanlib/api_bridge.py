@@ -371,6 +371,8 @@ class APIBridge(QObject):
                 self.aw.fireslideraction(n)
             elif cmd == 'pid':
                 self._pid(payload)
+            elif cmd == 'profile':
+                self._profile(payload)
         except Exception as e: # pylint: disable=broad-except
             _log.exception(e)
 
@@ -405,3 +407,24 @@ class APIBridge(QObject):
             pidcontrol.pidOn()
         elif payload.get('on') is False:
             pidcontrol.pidOff()
+
+    def _profile(self, payload:dict[str, Any]) -> None:
+        action = str(payload.get('action', ''))
+        path = str(payload.get('path', ''))
+        if action == 'save':
+            target = path or getattr(self.aw, 'curFile', None)
+            if not target:
+                _log.warning('APIBridge: profile save with no path and no current file')
+                return
+            self.aw.fileSave(target)
+        elif action == 'open':
+            if not path:
+                return
+            self.aw.qmc.safesaveflag = False # suppress the modal "Save profile?" prompt (headless)
+            self.aw.loadFile(path, quiet=True)
+        elif action == 'loadBackground':
+            if not path:
+                return
+            self.aw.loadBackgroundSignal.emit(path, True) # queued -> loads on the GUI thread
+        else:
+            _log.warning('APIBridge: unknown profile action %r', action)

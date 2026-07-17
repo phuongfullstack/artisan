@@ -63,6 +63,10 @@ def _make_bridge(port: int = 0) -> APIBridge:
     aw.moveslider = MagicMock()
     aw.fireslideraction = MagicMock()
     aw.pidcontrol = MagicMock()
+    aw.curFile = None
+    aw.fileSave = MagicMock(return_value=True)
+    aw.loadFile = MagicMock()
+    aw.loadBackgroundSignal = MagicMock()
     return APIBridge(aw, port or _free_port())
 
 
@@ -275,6 +279,41 @@ def test_push_snapshot_noop_when_not_started() -> None:
 
 def test_dispatch_snapshot_when_not_started_is_noop() -> None:
     _make_bridge()._dispatch({'cmd': 'snapshot'})  # must not raise
+
+
+# --- profile -----------------------------------------------------------------------------------
+
+def test_profile_save_with_path() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'profile', 'action': 'save', 'path': 'C:/roasts/r1.alog'})
+    _aw(bridge).fileSave.assert_called_once_with('C:/roasts/r1.alog')
+
+def test_profile_save_without_path_or_curfile_is_noop() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'profile', 'action': 'save'})
+    _aw(bridge).fileSave.assert_not_called()
+
+def test_profile_open_sets_flag_and_loads() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'profile', 'action': 'open', 'path': 'C:/roasts/r1.alog'})
+    assert _aw(bridge).qmc.safesaveflag is False
+    _aw(bridge).loadFile.assert_called_once_with('C:/roasts/r1.alog', quiet=True)
+
+def test_profile_open_without_path_is_noop() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'profile', 'action': 'open'})
+    _aw(bridge).loadFile.assert_not_called()
+
+def test_profile_load_background() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'profile', 'action': 'loadBackground', 'path': 'C:/roasts/bg.alog'})
+    _aw(bridge).loadBackgroundSignal.emit.assert_called_once_with('C:/roasts/bg.alog', True)
+
+def test_profile_unknown_action_is_noop() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'profile', 'action': 'bogus'})
+    _aw(bridge).fileSave.assert_not_called()
+    _aw(bridge).loadFile.assert_not_called()
 
 
 # --- integration: real server + real client ------------------------------------------------------
