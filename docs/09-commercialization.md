@@ -179,13 +179,24 @@ ARTISAN_API_BRIDGE_PORT=8765 python artisan.py        # add QT_QPA_PLATFORM=offs
 
 **Protocol** (JSON over WebSocket, `protocol: 1`):
 
-- On connect the server sends `{"type":"hello","protocol":1,"commands":[…],"milestones":[…],"interval_ms":250}`.
+- On connect the server sends `{"type":"hello","protocol":1,"commands":[…],"milestones":[…],"interval_ms":250}`
+  including a read-only device-configuration block:
+  `"devices": { "catalog": [{"id":int,"name":str}, …], "current": {"id":int,"name":str}, "sampling_ms":int }`.
+  `catalog` lists only primary, user-selectable machines (Artisan's `+`extra-channel and `-`hidden
+  entries are filtered out); `id` is the Artisan device id (`qmc.devices` index + 1).
 - The client requests `{"cmd":"snapshot"}` (and does so on every (re)connect) to receive a full
   `{"type":"snapshot", protocol, n, state, timex[], bt[], et[], ror_bt[], ror_et[], timeindex[8], events[], phases, background_loaded}`.
 - It streams `{"type":"telemetry", n, state:{monitoring,recording}, t, et, bt, ror_et, ror_bt, timeindex[8], phases:{tp,dry,mai,dev}, events_count, background_loaded}` at ~4 Hz (configurable).
 - Clients send commands: `monitor{on}`, `record{on}`, `mark{milestone}`, `event{type,value,description}`,
-  `slider{n,value}`, `pid{on,sv}`, `snapshot{}`, `profile{action,path}`, `config{interval_ms}`, `ping`;
-  each is `ack`-ed. Commands are marshalled to the GUI thread and mapped to existing `aw.qmc` signals.
+  `slider{n,value}`, `pid{on,sv}`, `snapshot{}`, `profile{action,path}`, `config{interval_ms}`,
+  `device{action:"set",id}`, `sampling{interval_ms}`, `ping`; each is `ack`-ed. Commands are marshalled
+  to the GUI thread and mapped to existing `aw.qmc` signals.
+- `device{action:"set",id}` sets the current machine (mapped to `qmc.device` plus the same
+  reinitialization the device dialog runs; refused while sampling is active, and for non-primary or
+  out-of-range ids). `sampling{interval_ms}` sets the acquisition interval (`qmc.delay`, clamped to
+  `[qmc.min_delay, 30000]` ms — distinct from `config{interval_ms}`, which sets the telemetry push
+  rate). Comm-channel parameters (MODBUS/S7/serial/MQTT host/port/registers) and the extra-devices
+  table remain configured in Artisan's own dialogs and are out of scope for this API version.
 
 **Security model.** The server binds to **localhost only** and is off unless the env var is set. Because
 browsers can reach localhost, the bridge mitigates **cross-site WebSocket hijacking (CSWSH)**: any
