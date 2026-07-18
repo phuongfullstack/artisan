@@ -64,6 +64,8 @@ def _make_bridge(port: int = 0) -> APIBridge:
     qmc.specialeventsStrings = []
     qmc.mode = 'C'          # engine native temperature unit ('C'/'F'); serializable for hello/snapshot
     qmc.etypes = ['Air', 'Drum', 'Damper', 'Burner', '--']  # custom-event button type names
+    qmc.flavorlabels = ['Acidity', 'Sweetness', 'Body', 'Aroma']  # cupping/flavor spider axes
+    qmc.flavors = [5.0, 5.0, 5.0, 5.0]  # 0-10 scale (canvas.py setFlavorChartScore: value/10)
     qmc.devices = ['Omega HH806AU', 'MODBUS', 'NONE', '+MODBUS 34', '-Probat Middleware', 'S7', 'WebSocket']
     qmc.device = 3          # index 2 -> 'NONE' in the synthetic list (id = index + 1)
     qmc.delay = 2000
@@ -1021,3 +1023,41 @@ def test_batch_set_non_bool_active_is_noop() -> None:
     b = _make_bridge()
     b._dispatch({'cmd': 'batch', 'action': 'set', 'active': 'yes'})
     assert _aw(b).qmc.batchcounter == -1  # fixture default unchanged
+
+
+# --- flavor / cupping chart (Plan 13) -----------------------------------------------------------
+
+def test_snapshot_advertises_flavors() -> None:
+    s = _make_bridge()._snapshot()
+    assert s['flavors']['labels'] == ['Acidity', 'Sweetness', 'Body', 'Aroma']
+    assert s['flavors']['scores'] == [5.0, 5.0, 5.0, 5.0]
+
+def test_flavors_set_writes_scores() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'flavors', 'action': 'set', 'scores': [8.0, 6.5, 3.0, 9.5]})
+    assert list(_aw(b).qmc.flavors) == [8.0, 6.5, 3.0, 9.5]
+
+def test_flavors_set_reflects_in_snapshot() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'flavors', 'action': 'set', 'scores': [1.0, 2.0, 3.0, 4.0]})
+    assert b._snapshot()['flavors']['scores'] == [1.0, 2.0, 3.0, 4.0]
+
+def test_flavors_set_wrong_length_is_noop() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'flavors', 'action': 'set', 'scores': [1.0, 2.0]})
+    assert list(_aw(b).qmc.flavors) == [5.0, 5.0, 5.0, 5.0]
+
+def test_flavors_set_out_of_range_is_noop() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'flavors', 'action': 'set', 'scores': [11.0, 2.0, 3.0, 4.0]})
+    assert list(_aw(b).qmc.flavors) == [5.0, 5.0, 5.0, 5.0]
+
+def test_flavors_set_negative_is_noop() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'flavors', 'action': 'set', 'scores': [-1.0, 2.0, 3.0, 4.0]})
+    assert list(_aw(b).qmc.flavors) == [5.0, 5.0, 5.0, 5.0]
+
+def test_flavors_set_non_numeric_is_noop() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'flavors', 'action': 'set', 'scores': ['x', 2.0, 3.0, 4.0]})
+    assert list(_aw(b).qmc.flavors) == [5.0, 5.0, 5.0, 5.0]

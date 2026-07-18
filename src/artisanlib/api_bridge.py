@@ -68,7 +68,7 @@ PROTOCOL_VERSION: Final[int] = 1
 _COMMANDS: Final[list[str]] = [
     'monitor', 'record', 'mark', 'event', 'slider', 'pid',
     'snapshot', 'profile', 'config', 'device', 'sampling', 'properties', 'alarms', 'io',
-    'events', 'batch', 'ping']
+    'events', 'batch', 'flavors', 'ping']
 
 # third-party profile READERS reachable via aw.importExternal (module, extractor fn, file glob).
 # Artisan already ships these parsers; the bridge only routes a format string to the right one.
@@ -259,6 +259,33 @@ class APIBridge(QObject):
         elif not active:
             qmc.batchcounter = -1
         self._push_snapshot()  # echo the new state back (properties.batch_active/batch_counter)
+
+    @staticmethod
+    def _flavors_block(qmc:Any) -> dict[str, Any]:
+        # invariant (canvas.py): len(qmc.flavorlabels) == len(qmc.flavors) > 0
+        return {'labels': [str(x) for x in qmc.flavorlabels], 'scores': [float(v) for v in qmc.flavors]}
+
+    def _set_flavors(self, payload:dict[str, Any]) -> None:
+        if str(payload.get('action', '')) != 'set':
+            return
+        scores = payload.get('scores')
+        qmc = self.aw.qmc
+        n = len(qmc.flavorlabels)
+        if not isinstance(scores, list) or len(scores) != n:
+            _log.warning('APIBridge: flavors set needs %d scores, got %r', n, scores)
+            return
+        try:
+            clean = [float(v) for v in scores]
+        except (TypeError, ValueError):
+            _log.warning('APIBridge: flavors set received non-numeric scores')
+            return
+        # 0-10 scale (canvas.py setFlavorChartScore: overall-score/10)
+        if any(not math.isfinite(v) or v < 0 or v > 10 for v in clean):
+            _log.warning('APIBridge: flavors set scores must be finite numbers in [0,10]')
+            return
+        for i, v in enumerate(clean):
+            qmc.flavors[i] = v
+        self._push_snapshot()  # echo the change back (snapshot.flavors)
 
     async def _ws_handler(self, request:'Request') -> 'web.StreamResponse':
         if not self._auth_ok(request):
@@ -501,6 +528,7 @@ class APIBridge(QObject):
             'properties': self._properties_block(qmc),
             'pid': self._pid_state(self.aw),
             'event_config': self._event_config(),  # echoed here too so events{set} reflects via snapshot
+            'flavors': self._flavors_block(qmc),
         }
 
     def _collect(self) -> dict[str, Any]:
@@ -687,6 +715,8 @@ class APIBridge(QObject):
                 self._set_event_config(payload)
             elif cmd == 'batch':
                 self._set_batch(payload)
+            elif cmd == 'flavors':
+                self._set_flavors(payload)
         except Exception as e: # pylint: disable=broad-except
             _log.exception(e)
 

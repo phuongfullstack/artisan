@@ -217,6 +217,9 @@ ARTISAN_API_BRIDGE_PORT=8765 python artisan.py        # add QT_QPA_PLATFORM=offs
 - `{"cmd":"batch","action":"set","active":bool}` toggles the auto-batch system on/off; toggling on
   from inactive starts the counter at 0 (next DROP becomes batch #1), toggling on while already active
   leaves the running count untouched. Echoed via a snapshot (`properties.batch_active/batch_counter`).
+- The `snapshot` frame also carries `flavors:{labels:[…], scores:[…]}` (`qmc.flavorlabels`/`qmc.flavors`,
+  a 0-10 cupping/flavor spider chart). Clients send `{"cmd":"flavors","action":"set","scores":[…]}`
+  (validated: same length as `labels`, each a finite number in `[0,10]`), echoed via a snapshot.
 - The client may request `{"cmd":"profile","action":"read","path":"…"}` to receive a read-only
   `{"type":"profileData", protocol, path, title, mode, n, timex[], bt[], et[], timeindex[8], events[]}`
   deserialized from an `.alog` file. This mutates no engine state and is used to overlay/compare past roasts.
