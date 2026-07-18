@@ -64,7 +64,7 @@ PROTOCOL_VERSION: Final[int] = 1
 # the accepted command verbs; anything else is ignored
 _COMMANDS: Final[list[str]] = [
     'monitor', 'record', 'mark', 'event', 'slider', 'pid',
-    'snapshot', 'profile', 'config', 'device', 'sampling', 'properties', 'ping']
+    'snapshot', 'profile', 'config', 'device', 'sampling', 'properties', 'alarms', 'ping']
 
 
 class APIBridge(QObject):
@@ -316,6 +316,65 @@ class APIBridge(QObject):
         return out
 
     @staticmethod
+    def _pid_state(aw:Any) -> dict[str, Any]:
+        # live PID controller state: active flag, current SV, software-PID duty output %, gains,
+        # and whether a ramp/soak pattern is engaged. All fields are plain JSON scalars or null.
+        pidcontrol = getattr(aw, 'pidcontrol', None)
+        if pidcontrol is None:
+            return {'active': False, 'sv': None, 'output': None,
+                    'kp': None, 'ki': None, 'kd': None, 'rampsoak': False}
+        output = None
+        pid = getattr(getattr(aw, 'qmc', None), 'pid', None)
+        if pid is not None:
+            try:
+                output = pid.getDuty() # software PID duty %, or None if inactive / hardware PID
+            except Exception: # pylint: disable=broad-except
+                output = None
+        sv = getattr(pidcontrol, 'sv', None)
+        return {
+            'active': bool(getattr(pidcontrol, 'pidActive', False)),
+            'sv': (sv if (sv is None or math.isfinite(sv)) else None),
+            'output': output,
+            'kp': getattr(pidcontrol, 'pidKp', None),
+            'ki': getattr(pidcontrol, 'pidKi', None),
+            'kd': getattr(pidcontrol, 'pidKd', None),
+            'rampsoak': bool(getattr(pidcontrol, 'ramp_soak_engaged', 0)),
+        }
+
+    @staticmethod
+    def _alarms(qmc:Any) -> list[dict[str, Any]]:
+        # the alarm table serialized as clean records; parallel qmc arrays (see alarms.py).
+        flags = list(qmc.alarmflag)
+        n = len(flags)
+
+        def col(name:str, default:Any) -> list[Any]:
+            seq = getattr(qmc, name, [])
+            seq = list(seq) if isinstance(seq, (list, tuple)) else []
+            return [seq[i] if i < len(seq) else default for i in range(n)]
+
+        guard = col('alarmguard', -1)
+        negguard = col('alarmnegguard', -1)
+        times = col('alarmtime', 0)
+        offset = col('alarmoffset', 0)
+        source = col('alarmsource', 0)
+        cond = col('alarmcond', 0)
+        temp = col('alarmtemperature', 0.0)
+        action = col('alarmaction', -1)
+        beep = col('alarmbeep', 0)
+        strings = col('alarmstrings', '')
+        out:list[dict[str, Any]] = []
+        for i in range(n):
+            out.append({
+                'enabled': bool(flags[i]),
+                'guard': int(guard[i]), 'negguard': int(negguard[i]),
+                'time': int(times[i]), 'offset': int(offset[i]),
+                'source': int(source[i]), 'cond': int(cond[i]),
+                'temperature': float(temp[i]), 'action': int(action[i]),
+                'beep': bool(beep[i]), 'description': str(strings[i]),
+            })
+        return out
+
+    @staticmethod
     def _energy_summary(qmc:Any) -> dict[str, float|str|None]:
         # read-only energy/CO2 rollup from Artisan's own model (canvas.calcEnergyuse); we do not
         # re-implement the energy calculation. Values are BTU / grams CO2; the client formats/units.
@@ -384,6 +443,7 @@ class APIBridge(QObject):
             'phases': self._phases(qmc),
             'background_loaded': getattr(qmc, 'backgroundprofile', None) is not None,
             'properties': self._properties_block(qmc),
+            'pid': self._pid_state(self.aw),
         }
 
     def _collect(self) -> dict[str, Any]:
@@ -401,6 +461,7 @@ class APIBridge(QObject):
             'phases': self._phases(qmc),
             'events_count': len(qmc.specialevents),
             'background_loaded': getattr(qmc, 'backgroundprofile', None) is not None,
+            'pid': self._pid_state(self.aw),
         }
 
     def _push_telemetry(self) -> None:
@@ -458,6 +519,17 @@ class APIBridge(QObject):
             'timeindex': (ti + [-1, 0, 0, 0, 0, 0, 0, 0])[:8],
             'events': events,
         }
+
+    def _push_alarms(self) -> None:
+        loop = self._loop
+        if loop is None:
+            return
+        try:
+            data = {'type': 'alarms', 'protocol': PROTOCOL_VERSION,
+                    'alarms': self._alarms(self.aw.qmc)} # read the model on the GUI thread
+            asyncio.run_coroutine_threadsafe(self._broadcast(data), loop)
+        except Exception as e: # pylint: disable=broad-except
+            _log.exception(e)
 
     def _push_profile_data(self, path:str) -> None:
         loop = self._loop
@@ -517,6 +589,8 @@ class APIBridge(QObject):
                 self._set_sampling(payload)
             elif cmd == 'properties':
                 self._properties(payload)
+            elif cmd == 'alarms':
+                self._alarms_cmd(payload)
         except Exception as e: # pylint: disable=broad-except
             _log.exception(e)
 
@@ -539,14 +613,54 @@ class APIBridge(QObject):
         else:
             _log.warning('APIBridge: unknown milestone %r', milestone)
 
+    @staticmethod
+    def _pid_rampsoak(pidcontrol:Any, rs:dict[str, Any]) -> None:
+        # write ramp/soak segments into the fixed 8-slot SV table (pidcontrol.svLen stays 8);
+        # values are target SVs, ramps/soaks are seconds. Extra slots are zero-padded (inactive).
+        values, ramps, soaks = rs.get('values'), rs.get('ramps'), rs.get('soaks')
+        if not (isinstance(values, list) and isinstance(ramps, list) and isinstance(soaks, list)):
+            return
+        n = len(values)
+        if n == 0 or n > 8 or len(ramps) != n or len(soaks) != n:
+            return
+        try:
+            v = [float(x) for x in values]
+            r = [int(x) for x in ramps]
+            s = [int(x) for x in soaks]
+        except (ValueError, TypeError):
+            return
+        if not all(math.isfinite(x) for x in v):
+            return
+        pad = 8 - n
+        pidcontrol.svValues = v + [0.0]*pad
+        pidcontrol.svRamps = r + [0]*pad
+        pidcontrol.svSoaks = s + [0]*pad
+
     def _pid(self, payload:dict[str, Any]) -> None:
         pidcontrol = getattr(self.aw, 'pidcontrol', None)
         if pidcontrol is None:
             return
+        # p-i-d tuning: apply only when all three gains are present and finite
+        if all(k in payload for k in ('kp', 'ki', 'kd')):
+            try:
+                kp, ki, kd = float(payload['kp']), float(payload['ki']), float(payload['kd'])
+            except (ValueError, TypeError):
+                kp = ki = kd = math.nan
+            if math.isfinite(kp) and math.isfinite(ki) and math.isfinite(kd):
+                pidcontrol.setPID(kp, ki, kd)
+        # ramp/soak segments
+        rs = payload.get('rampsoak')
+        if isinstance(rs, dict):
+            self._pid_rampsoak(pidcontrol, rs)
+        # setpoint (unchanged behaviour)
         if 'sv' in payload:
-            sv = float(payload['sv'])
+            try:
+                sv = float(payload['sv'])
+            except (ValueError, TypeError):
+                sv = math.nan
             if math.isfinite(sv):
                 pidcontrol.setSV(sv)
+        # on/off (unchanged behaviour)
         if payload.get('on') is True:
             pidcontrol.pidOn()
         elif payload.get('on') is False:
@@ -683,6 +797,72 @@ class APIBridge(QObject):
             if math.isfinite(d0):
                 d = qmc.density
                 qmc.density = (d0, d[1], d[2], d[3])
+
+    def _alarms_cmd(self, payload:dict[str, Any]) -> None:
+        action = str(payload.get('action', 'get'))
+        if action == 'get':
+            self._push_alarms()
+        elif action == 'set':
+            self._apply_alarms(payload.get('alarms'))
+        else:
+            _log.warning('APIBridge: unknown alarms action %r', action)
+
+    def _apply_alarms(self, alarms:Any) -> None:
+        # replace the whole alarm table atomically and reset the trigger state (see selectAlarmSet).
+        if not isinstance(alarms, list):
+            _log.warning('APIBridge: alarms set with no alarm list')
+            return
+        flag:list[int] = []
+        guard:list[int] = []
+        negguard:list[int] = []
+        times:list[int] = []
+        offset:list[int] = []
+        source:list[int] = []
+        cond:list[int] = []
+        temperature:list[float] = []
+        action:list[int] = []
+        beep:list[int] = []
+        strings:list[str] = []
+        try:
+            for a in alarms:
+                if not isinstance(a, dict):
+                    _log.warning('APIBridge: invalid alarm record; ignoring set')
+                    return
+                flag.append(1 if a.get('enabled') else 0)
+                guard.append(int(a.get('guard', -1)))
+                negguard.append(int(a.get('negguard', -1)))
+                times.append(int(a.get('time', 0)))
+                offset.append(max(0, int(a.get('offset', 0))))
+                source.append(int(a.get('source', 0)))
+                cond.append(int(a.get('cond', 0)))
+                t = float(a.get('temperature', 0.0))
+                temperature.append(t if math.isfinite(t) else 0.0)
+                action.append(int(a.get('action', -1)))
+                beep.append(1 if a.get('beep') else 0)
+                strings.append(str(a.get('description', ''))[:200])
+        except (ValueError, TypeError):
+            _log.warning('APIBridge: invalid alarm field; ignoring set')
+            return
+        qmc = self.aw.qmc
+        sema = getattr(qmc, 'alarmSemaphore', None)
+        if sema is not None:
+            sema.acquire(1)
+        try:
+            qmc.alarmflag = flag
+            qmc.alarmguard = guard
+            qmc.alarmnegguard = negguard
+            qmc.alarmtime = times
+            qmc.alarmoffset = offset
+            qmc.alarmsource = source
+            qmc.alarmcond = cond
+            qmc.alarmtemperature = temperature
+            qmc.alarmaction = action
+            qmc.alarmbeep = beep
+            qmc.alarmstrings = strings
+            qmc.alarmstate = [-1] * len(flag) # -1 = not triggered (mirrors canvas.selectAlarmSet)
+        finally:
+            if sema is not None and sema.available() < 1:
+                sema.release(1)
 
     def _properties(self, payload:dict[str, Any]) -> None:
         action = str(payload.get('action', 'get'))

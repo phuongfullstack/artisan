@@ -98,6 +98,29 @@ def _make_bridge(port: int = 0) -> APIBridge:
     aw.fileSave = MagicMock(return_value=True)
     aw.loadFile = MagicMock()
     aw.loadBackgroundSignal = MagicMock()
+    # PID state (aw.pidcontrol is a MagicMock; give it concrete, serializable values)
+    aw.pidcontrol.pidActive = False
+    aw.pidcontrol.sv = None
+    aw.pidcontrol.pidKp = 15.0
+    aw.pidcontrol.pidKi = 0.01
+    aw.pidcontrol.pidKd = 20.0
+    aw.pidcontrol.ramp_soak_engaged = 0
+    qmc.pid = MagicMock()
+    qmc.pid.getDuty = MagicMock(return_value=None)
+    # alarm table (11 parallel arrays + semaphore), empty by default
+    qmc.alarmflag = []
+    qmc.alarmguard = []
+    qmc.alarmnegguard = []
+    qmc.alarmtime = []
+    qmc.alarmoffset = []
+    qmc.alarmsource = []
+    qmc.alarmcond = []
+    qmc.alarmtemperature = []
+    qmc.alarmaction = []
+    qmc.alarmbeep = []
+    qmc.alarmstrings = []
+    qmc.alarmSemaphore = MagicMock()
+    qmc.alarmSemaphore.available.return_value = 1
     return APIBridge(aw, port or _free_port())
 
 
@@ -402,10 +425,11 @@ async def _client_scenario(port: int) -> None:
         await ws.send(json.dumps({'cmd': 'ping'}))
         ack = json.loads(await asyncio.wait_for(ws.recv(), 5))
         assert ack == {'type': 'ack', 'cmd': 'ping'}
-        # NOTE: the snapshot round-trip is covered by unit tests (test_snapshot_shape,
-        # test_push_snapshot_*). It cannot be asserted here: snapshot is dispatched via a
-        # queued Qt signal delivered on the GUI thread, and asyncio.run() blocks that thread
-        # in-process. The full cross-thread path is exercised by the Plan 6 E2E "golden roast".
+        # NOTE: the snapshot/alarms/profileData round-trips are covered by unit tests
+        # (test_snapshot_shape, test_push_snapshot_*, test_alarms_*, test_profile_data_*).
+        # They cannot be asserted here: those commands are dispatched via a queued Qt
+        # signal delivered on the GUI thread, and asyncio.run() blocks that thread
+        # in-process. The full cross-thread path is exercised by the Plan 12 E2E "golden roast".
     # a browser-like foreign Origin is rejected (CSWSH mitigation)
     rejected = False
     try:
@@ -669,3 +693,141 @@ def test_profile_read_dispatch_noop_when_not_started() -> None:
 def test_profile_read_without_path_is_noop() -> None:
     bridge = _make_bridge()
     bridge._dispatch({'cmd': 'profile', 'action': 'read'})  # must not raise
+
+
+# --- PID tuning --------------------------------------------------------------------------------
+
+def test_pid_tuning_applies_all_three_gains() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'pid', 'kp': 12.5, 'ki': 0.02, 'kd': 30.0})
+    _aw(bridge).pidcontrol.setPID.assert_called_once_with(12.5, 0.02, 30.0)
+
+def test_pid_partial_gains_are_ignored() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'pid', 'kp': 12.5})  # ki/kd missing
+    _aw(bridge).pidcontrol.setPID.assert_not_called()
+
+def test_pid_nonfinite_gain_is_ignored() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'pid', 'kp': float('inf'), 'ki': 0.02, 'kd': 30.0})
+    _aw(bridge).pidcontrol.setPID.assert_not_called()
+
+def test_pid_rampsoak_pads_to_eight_slots() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'pid', 'rampsoak': {'values': [200, 210], 'ramps': [60, 0], 'soaks': [0, 120]}})
+    pc = _aw(bridge).pidcontrol
+    assert pc.svValues == [200.0, 210.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    assert pc.svRamps == [60, 0, 0, 0, 0, 0, 0, 0]
+    assert pc.svSoaks == [0, 120, 0, 0, 0, 0, 0, 0]
+
+def test_pid_rampsoak_mismatched_lengths_ignored() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'pid', 'rampsoak': {'values': [200], 'ramps': [60, 0], 'soaks': [0]}})
+    assert not isinstance(_aw(bridge).pidcontrol.svValues, list)  # untouched MagicMock default
+
+def test_pid_rampsoak_over_eight_segments_ignored() -> None:
+    bridge = _make_bridge()
+    nine = list(range(9))
+    bridge._dispatch({'cmd': 'pid', 'rampsoak': {'values': nine, 'ramps': nine, 'soaks': nine}})
+    assert not isinstance(_aw(bridge).pidcontrol.svValues, list)
+
+
+# --- PID state telemetry -----------------------------------------------------------------------
+
+def test_pid_state_default_shape() -> None:
+    t = _make_bridge()._collect()
+    assert set(t['pid']) == {'active', 'sv', 'output', 'kp', 'ki', 'kd', 'rampsoak'}
+    assert t['pid']['active'] is False
+    assert t['pid']['sv'] is None
+    assert t['pid']['output'] is None
+    assert t['pid']['kp'] == 15.0 and t['pid']['ki'] == 0.01 and t['pid']['kd'] == 20.0
+    assert t['pid']['rampsoak'] is False
+
+def test_pid_state_reflects_active_and_duty() -> None:
+    bridge = _make_bridge()
+    _aw(bridge).pidcontrol.pidActive = True
+    _aw(bridge).pidcontrol.sv = 205.0
+    _aw(bridge).pidcontrol.ramp_soak_engaged = 1
+    _aw(bridge).qmc.pid.getDuty.return_value = 42.0
+    t = bridge._collect()
+    assert t['pid']['active'] is True
+    assert t['pid']['sv'] == 205.0
+    assert t['pid']['output'] == 42.0
+    assert t['pid']['rampsoak'] is True
+
+def test_pid_state_in_snapshot() -> None:
+    s = _make_bridge()._snapshot()
+    assert 'pid' in s and set(s['pid']) == {'active', 'sv', 'output', 'kp', 'ki', 'kd', 'rampsoak'}
+
+def test_pid_state_survives_missing_pidcontrol() -> None:
+    bridge = _make_bridge()
+    del bridge.aw.pidcontrol  # None path
+    p = APIBridge._pid_state(bridge.aw)
+    assert p['active'] is False and p['sv'] is None and p['kp'] is None
+
+
+# --- alarms ------------------------------------------------------------------------------------
+
+def _alarm_row() -> dict[str, Any]:
+    return {'enabled': True, 'guard': -1, 'negguard': -1, 'time': 0, 'offset': 30,
+            'source': 1, 'cond': 1, 'temperature': 200.0, 'action': 19, 'beep': False,
+            'description': 'BT>200 -> PID ON'}
+
+def test_alarms_serialize_shape() -> None:
+    bridge = _make_bridge()
+    qmc = _aw(bridge).qmc
+    qmc.alarmflag = [1]; qmc.alarmguard = [-1]; qmc.alarmnegguard = [-1]
+    qmc.alarmtime = [0]; qmc.alarmoffset = [30]; qmc.alarmsource = [1]
+    qmc.alarmcond = [1]; qmc.alarmtemperature = [160.0]; qmc.alarmaction = [19]
+    qmc.alarmbeep = [1]; qmc.alarmstrings = ['x']
+    rows = APIBridge._alarms(qmc)
+    assert rows == [{'enabled': True, 'guard': -1, 'negguard': -1, 'time': 0, 'offset': 30,
+                     'source': 1, 'cond': 1, 'temperature': 160.0, 'action': 19,
+                     'beep': True, 'description': 'x'}]
+
+def test_alarms_serialize_pads_ragged_arrays() -> None:
+    bridge = _make_bridge()
+    qmc = _aw(bridge).qmc
+    qmc.alarmflag = [1, 0]  # length 2, but the others stay empty
+    rows = APIBridge._alarms(qmc)
+    assert len(rows) == 2
+    assert rows[1]['guard'] == -1 and rows[1]['action'] == -1 and rows[1]['description'] == ''
+
+def test_apply_alarms_replaces_arrays_and_resets_state() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'alarms', 'action': 'set', 'alarms': [_alarm_row()]})
+    qmc = _aw(bridge).qmc
+    assert qmc.alarmflag == [1]
+    assert qmc.alarmguard == [-1] and qmc.alarmnegguard == [-1]
+    assert qmc.alarmtime == [0] and qmc.alarmoffset == [30]
+    assert qmc.alarmsource == [1] and qmc.alarmcond == [1]
+    assert qmc.alarmtemperature == [200.0] and qmc.alarmaction == [19]
+    assert qmc.alarmbeep == [0] and qmc.alarmstrings == ['BT>200 -> PID ON']
+    assert qmc.alarmstate == [-1]
+
+def test_apply_alarms_caps_description_and_clamps_offset() -> None:
+    bridge = _make_bridge()
+    row = _alarm_row(); row['description'] = 'y' * 500; row['offset'] = -10
+    bridge._dispatch({'cmd': 'alarms', 'action': 'set', 'alarms': [row]})
+    qmc = _aw(bridge).qmc
+    assert len(qmc.alarmstrings[0]) == 200
+    assert qmc.alarmoffset == [0]
+
+def test_apply_alarms_rejects_non_list() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'alarms', 'action': 'set', 'alarms': 'nope'})
+    assert _aw(bridge).qmc.alarmflag == []  # unchanged (still the empty fixture default)
+
+def test_apply_alarms_rejects_bad_record() -> None:
+    bridge = _make_bridge()
+    row = _alarm_row(); row['temperature'] = 'hot'
+    bridge._dispatch({'cmd': 'alarms', 'action': 'set', 'alarms': [row]})
+    assert _aw(bridge).qmc.alarmflag == []  # atomic: nothing applied on a bad record
+
+def test_dispatch_alarms_get_noop_when_not_started() -> None:
+    _make_bridge()._dispatch({'cmd': 'alarms', 'action': 'get'})  # loop is None -> must not raise
+
+def test_alarms_unknown_action_is_noop() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'alarms', 'action': 'bogus'})
+    assert _aw(bridge).qmc.alarmflag == []
