@@ -38,13 +38,16 @@ import json
 import math
 import asyncio
 import logging
+import importlib
 from threading import Thread
 from contextlib import suppress
 from typing import Final, Any, TYPE_CHECKING
 
 from aiohttp import web, WSMsgType
 
-from PyQt6.QtCore import QObject, QTimer, pyqtSignal, pyqtSlot
+from PyQt6.QtCore import QObject, QTimer, QSettings, pyqtSignal, pyqtSlot
+
+from artisanlib.util import toStringList
 
 if TYPE_CHECKING:
     from aiohttp.web import Request # pylint: disable=unused-import
@@ -64,7 +67,15 @@ PROTOCOL_VERSION: Final[int] = 1
 # the accepted command verbs; anything else is ignored
 _COMMANDS: Final[list[str]] = [
     'monitor', 'record', 'mark', 'event', 'slider', 'pid',
-    'snapshot', 'profile', 'config', 'device', 'sampling', 'properties', 'alarms', 'ping']
+    'snapshot', 'profile', 'config', 'device', 'sampling', 'properties', 'alarms', 'io', 'ping']
+
+# third-party profile READERS reachable via aw.importExternal (module, extractor fn, file glob).
+# Artisan already ships these parsers; the bridge only routes a format string to the right one.
+_IMPORT_READERS: Final[dict[str, tuple[str, str, str]]] = {
+    'cropster':   ('artisanlib.cropster',   'extractProfileCropsterXLS',   '*.xls'),
+    'giesen':     ('artisanlib.giesen',     'extractProfileGiesenCSV',     '*.csv'),
+    'petroncini': ('artisanlib.petroncini', 'extractProfilePetronciniCSV', '*.csv'),
+}
 
 
 class APIBridge(QObject):
@@ -520,6 +531,39 @@ class APIBridge(QObject):
             'events': events,
         }
 
+    @staticmethod
+    def _recent_profiles(raw:Any) -> list[dict[str, str]]:
+        # Artisan stores recent profile paths in QSettings('recentFileList'). Normalize (a one-element
+        # list can come back as a bare str), cap, and reduce to clean {path, name} records.
+        if isinstance(raw, str):
+            files = [raw] if raw else []
+        else:
+            files = toStringList(raw)
+        out:list[dict[str, str]] = []
+        for p in files[:20]:
+            name = p.replace('\\', '/').rsplit('/', 1)[-1]
+            out.append({'path': p, 'name': name})
+        return out
+
+    def _push_recents(self) -> None:
+        loop = self._loop
+        if loop is None:
+            return
+        try:
+            raw = QSettings().value('recentFileList')  # Artisan's own recent-files store
+            frame = {'type': 'recents', 'files': self._recent_profiles(raw)}
+            asyncio.run_coroutine_threadsafe(self._broadcast(frame), loop)
+        except Exception as e: # pylint: disable=broad-except
+            _log.exception(e)
+
+    def _push_io_result(self, action:str, fmt:str, ok:bool, path:str) -> None:
+        loop = self._loop
+        if loop is None:
+            return
+        frame = {'type': 'io_result', 'action': action, 'format': fmt, 'ok': ok, 'path': path}
+        with suppress(Exception):
+            asyncio.run_coroutine_threadsafe(self._broadcast(frame), loop)
+
     def _push_alarms(self) -> None:
         loop = self._loop
         if loop is None:
@@ -591,6 +635,8 @@ class APIBridge(QObject):
                 self._properties(payload)
             elif cmd == 'alarms':
                 self._alarms_cmd(payload)
+            elif cmd == 'io':
+                self._io(payload)
         except Exception as e: # pylint: disable=broad-except
             _log.exception(e)
 
@@ -797,6 +843,51 @@ class APIBridge(QObject):
             if math.isfinite(d0):
                 d = qmc.density
                 qmc.density = (d0, d[1], d[2], d[3])
+
+    def _io(self, payload:dict[str, Any]) -> None:
+        action = str(payload.get('action', ''))
+        if action == 'recents':
+            self._push_recents()
+            return
+        fmt = str(payload.get('format', '')).lower()
+        p = payload.get('path')
+        path = p if isinstance(p, str) else ''
+        if not path:
+            _log.warning('APIBridge: io %r with no path', action)
+            return
+        ok = False
+        try:
+            if action == 'export':
+                if fmt == 'csv':
+                    ok = bool(self.aw.exportCSV(path))
+                elif fmt == 'json':
+                    ok = bool(self.aw.exportJSON(path))
+                else:
+                    _log.warning('APIBridge: unsupported export format %r', fmt)
+                    return
+            elif action == 'import':
+                if fmt == 'csv':
+                    self.aw.qmc.reset(True, False)   # matches fileImport(reset=True) (main.py fileImportCSV)
+                    ok = bool(self.aw.importCSV(path))
+                elif fmt == 'json':
+                    self.aw.qmc.reset(True, False)
+                    ok = bool(self.aw.importJSON(path))
+                elif fmt in _IMPORT_READERS:
+                    module, attr, ext = _IMPORT_READERS[fmt]
+                    extractor = getattr(importlib.import_module(module), attr)
+                    # importExternal(filename=...) resets + reads + setProfile itself; do not pre-reset
+                    self.aw.importExternal(extractor, f'Import {fmt}', ext, filename=path)
+                    ok = len(self.aw.qmc.timex) > 0  # returns None; success == a profile loaded
+                else:
+                    _log.warning('APIBridge: unsupported import format %r', fmt)
+                    return
+            else:
+                _log.warning('APIBridge: unknown io action %r', action)
+                return
+        except Exception as e: # pylint: disable=broad-except
+            _log.exception(e)
+            ok = False
+        self._push_io_result(action, fmt, ok, path)
 
     def _alarms_cmd(self, payload:dict[str, Any]) -> None:
         action = str(payload.get('action', 'get'))

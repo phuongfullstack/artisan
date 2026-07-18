@@ -98,6 +98,12 @@ def _make_bridge(port: int = 0) -> APIBridge:
     aw.fileSave = MagicMock(return_value=True)
     aw.loadFile = MagicMock()
     aw.loadBackgroundSignal = MagicMock()
+    aw.exportCSV = MagicMock(return_value=True)
+    aw.exportJSON = MagicMock(return_value=True)
+    aw.importCSV = MagicMock(return_value=True)
+    aw.importJSON = MagicMock(return_value=True)
+    aw.importExternal = MagicMock()
+    qmc.reset = MagicMock(return_value=True)
     # PID state (aw.pidcontrol is a MagicMock; give it concrete, serializable values)
     aw.pidcontrol.pidActive = False
     aw.pidcontrol.sv = None
@@ -831,3 +837,93 @@ def test_alarms_unknown_action_is_noop() -> None:
     bridge = _make_bridge()
     bridge._dispatch({'cmd': 'alarms', 'action': 'bogus'})
     assert _aw(bridge).qmc.alarmflag == []
+
+
+# --- io: recents -------------------------------------------------------------------------------
+
+def test_io_registered_in_commands() -> None:
+    assert 'io' in _make_bridge()._hello()['commands']
+    assert 'io' in _COMMANDS
+
+def test_recent_profiles_maps_paths() -> None:
+    out = APIBridge._recent_profiles(['C:/roasts/a.alog', 'C:/roasts/b.alog'])
+    assert out == [{'path': 'C:/roasts/a.alog', 'name': 'a.alog'},
+                   {'path': 'C:/roasts/b.alog', 'name': 'b.alog'}]
+
+def test_recent_profiles_none_is_empty() -> None:
+    assert APIBridge._recent_profiles(None) == []
+
+def test_recent_profiles_single_string() -> None:
+    assert APIBridge._recent_profiles('C:/roasts/only.alog') == \
+        [{'path': 'C:/roasts/only.alog', 'name': 'only.alog'}]
+
+def test_recent_profiles_handles_backslashes_and_caps_at_20() -> None:
+    assert APIBridge._recent_profiles([r'C:\roasts\win.alog'])[0]['name'] == 'win.alog'
+    many = [f'C:/r/{i}.alog' for i in range(30)]
+    assert len(APIBridge._recent_profiles(many)) == 20
+
+def test_push_recents_noop_when_not_started() -> None:
+    _make_bridge()._push_recents()  # loop is None -> must not raise
+
+def test_dispatch_io_recents_when_not_started_is_noop() -> None:
+    _make_bridge()._dispatch({'cmd': 'io', 'action': 'recents'})  # must not raise
+
+
+# --- io: import/export -------------------------------------------------------------------------
+
+def test_io_export_csv() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'io', 'action': 'export', 'format': 'csv', 'path': 'C:/r/a.csv'})
+    _aw(b).exportCSV.assert_called_once_with('C:/r/a.csv')
+
+def test_io_export_json() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'io', 'action': 'export', 'format': 'json', 'path': 'C:/r/a.json'})
+    _aw(b).exportJSON.assert_called_once_with('C:/r/a.json')
+
+def test_io_export_unknown_format_is_noop() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'io', 'action': 'export', 'format': 'xlsx', 'path': 'C:/r/a.xlsx'})
+    _aw(b).exportCSV.assert_not_called()
+    _aw(b).exportJSON.assert_not_called()
+
+def test_io_export_without_path_is_noop() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'io', 'action': 'export', 'format': 'csv'})
+    _aw(b).exportCSV.assert_not_called()
+
+def test_io_import_csv_resets_then_loads() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'io', 'action': 'import', 'format': 'csv', 'path': 'C:/r/a.csv'})
+    _aw(b).qmc.reset.assert_called_once_with(True, False)
+    _aw(b).importCSV.assert_called_once_with('C:/r/a.csv')
+
+def test_io_import_json_resets_then_loads() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'io', 'action': 'import', 'format': 'json', 'path': 'C:/r/a.json'})
+    _aw(b).qmc.reset.assert_called_once_with(True, False)
+    _aw(b).importJSON.assert_called_once_with('C:/r/a.json')
+
+def test_io_import_external_reader(monkeypatch: pytest.MonkeyPatch) -> None:
+    b = _make_bridge()
+    sentinel = object()
+    fake_mod = MagicMock()
+    fake_mod.extractProfileGiesenCSV = sentinel
+    monkeypatch.setattr('importlib.import_module', lambda _name: fake_mod)
+    b._dispatch({'cmd': 'io', 'action': 'import', 'format': 'giesen', 'path': 'C:/r/g.csv'})
+    _aw(b).importExternal.assert_called_once()
+    args, kwargs = _aw(b).importExternal.call_args
+    assert args[0] is sentinel                       # the real Giesen extractor
+    assert kwargs.get('filename') == 'C:/r/g.csv'    # filename bypasses the Qt dialog
+    _aw(b).qmc.reset.assert_not_called()             # importExternal resets itself; bridge must not
+
+def test_io_import_unknown_format_is_noop() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'io', 'action': 'import', 'format': 'bogus', 'path': 'C:/r/x'})
+    _aw(b).importCSV.assert_not_called()
+    _aw(b).importExternal.assert_not_called()
+
+def test_io_import_without_path_is_noop() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'io', 'action': 'import', 'format': 'csv'})
+    _aw(b).importCSV.assert_not_called()
