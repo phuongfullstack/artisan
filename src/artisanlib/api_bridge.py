@@ -455,6 +455,9 @@ class APIBridge(QObject):
             'events': self._events(qmc),
             'phases': self._phases(qmc),
             'background_loaded': getattr(qmc, 'backgroundprofile', None) is not None,
+            'bg_timex': list(qmc.timeB),   # background reference curve (timeB/temp2B=BT/temp1B=ET)
+            'bg_bt': list(qmc.temp2B),
+            'bg_et': list(qmc.temp1B),
             'properties': self._properties_block(qmc),
             'pid': self._pid_state(self.aw),
         }

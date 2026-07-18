@@ -51,6 +51,9 @@ def _make_bridge(port: int = 0) -> APIBridge:
     qmc.temp2 = [90.0, 91.0]
     qmc.delta1 = [1.0, 1.1]
     qmc.delta2 = [2.0, 2.1]
+    qmc.timeB = [1.0, 2.0]      # background reference arrays
+    qmc.temp1B = [170.0, 171.0]
+    qmc.temp2B = [88.0, 89.0]
     qmc.timeindex = [-1, 0, 0, 0, 0, 0, 0, 0]
     qmc.specialevents = []
     qmc.backgroundprofile = None
@@ -342,6 +345,8 @@ def test_snapshot_shape() -> None:
     assert s['timeindex'] == [-1, 0, 0, 0, 0, 0, 0, 0]
     assert s['events'] == []
     assert s['background_loaded'] is False
+    assert s['bg_timex'] == [1.0, 2.0]
+    assert s['bg_bt'] == [88.0, 89.0] and s['bg_et'] == [170.0, 171.0]
 
 def test_push_snapshot_noop_when_not_started() -> None:
     _make_bridge()._push_snapshot()  # loop is None -> must not raise
