@@ -64,7 +64,7 @@ PROTOCOL_VERSION: Final[int] = 1
 # the accepted command verbs; anything else is ignored
 _COMMANDS: Final[list[str]] = [
     'monitor', 'record', 'mark', 'event', 'slider', 'pid',
-    'snapshot', 'profile', 'config', 'ping']
+    'snapshot', 'profile', 'config', 'device', 'sampling', 'ping']
 
 
 class APIBridge(QObject):
@@ -168,10 +168,47 @@ class APIBridge(QObject):
             return False
         return True
 
+    @staticmethod
+    def _device_name(qmc:Any, dev_id:int) -> str:
+        # map a device id back to its display name. id = index+1 in qmc.devices; id 0 is the
+        # Fuji PID, which has no entry in qmc.devices (handled specially by the GPL dialog).
+        names = qmc.devices
+        if 1 <= dev_id <= len(names):
+            return str(names[dev_id - 1])
+        if dev_id == 0:
+            return 'Fuji PID'
+        return '?'
+
+    @staticmethod
+    def _device_catalog(qmc:Any) -> list[dict[str, Any]]:
+        # the primary, user-selectable machines. Artisan prefixes extra-channel devices with '+'
+        # and hidden/deprecated ones with '-'; both are excluded from a "pick your machine" list.
+        out:list[dict[str, Any]] = []
+        for i, name in enumerate(qmc.devices):
+            if name[:1] in ('+', '-'):
+                continue
+            out.append({'id': i + 1, 'name': str(name)})
+        return out
+
+    @staticmethod
+    def _current_device(qmc:Any) -> dict[str, Any]:
+        dev_id = int(qmc.device)
+        return {'id': dev_id, 'name': APIBridge._device_name(qmc, dev_id)}
+
+    def _devices(self) -> dict[str, Any]:
+        # documented device-configuration block carried in the hello frame (read-only inventory).
+        qmc = self.aw.qmc
+        return {
+            'catalog': self._device_catalog(qmc),
+            'current': self._current_device(qmc),
+            'sampling_ms': int(qmc.delay),
+        }
+
     def _hello(self) -> dict[str, Any]:
-        """The handshake frame: protocol version, available commands, milestones, push interval."""
+        """The handshake frame: protocol version, commands, milestones, push interval, device config."""
         return {'type': 'hello', 'protocol': PROTOCOL_VERSION, 'commands': _COMMANDS,
-                'milestones': sorted(_MARK_MILESTONES), 'interval_ms': self._interval_ms}
+                'milestones': sorted(_MARK_MILESTONES), 'interval_ms': self._interval_ms,
+                'devices': self._devices()}
 
     async def _ws_handler(self, request:'Request') -> 'web.StreamResponse':
         if not self._auth_ok(request):
@@ -375,6 +412,10 @@ class APIBridge(QObject):
                 self._profile(payload)
             elif cmd == 'config':
                 self._config(payload)
+            elif cmd == 'device':
+                self._set_device(payload)
+            elif cmd == 'sampling':
+                self._set_sampling(payload)
         except Exception as e: # pylint: disable=broad-except
             _log.exception(e)
 
@@ -441,6 +482,48 @@ class APIBridge(QObject):
             self._interval_ms = max(50, min(5000, ms)) # clamp to a sane range
             if self._timer is not None:
                 self._timer.setInterval(self._interval_ms)
+
+    def _set_device(self, payload:dict[str, Any]) -> None:
+        # set the primary machine. Mirrors the reinitialization the GPL device dialog runs on
+        # accept (devices.py: qmc.device = id; intChannel.cache_clear(); clearLCDs(); redraw()).
+        # Comm-channel params (host/port/serial) are NOT touched here (see plan scope note).
+        if str(payload.get('action', '')) != 'set':
+            return
+        try:
+            dev_id = int(payload['id'])
+        except (KeyError, ValueError, TypeError):
+            _log.warning('APIBridge: device set with missing/non-numeric id: %r', payload.get('id'))
+            return
+        qmc = self.aw.qmc
+        names = qmc.devices
+        if not 1 <= dev_id <= len(names):
+            _log.warning('APIBridge: device id out of range: %r', dev_id)
+            return
+        if str(names[dev_id - 1])[:1] in ('+', '-'):
+            _log.warning('APIBridge: %r is not a selectable primary device', names[dev_id - 1])
+            return
+        if bool(getattr(qmc, 'flagon', False)):
+            _log.warning('APIBridge: refusing device change while sampling is active')
+            return
+        qmc.device = dev_id
+        qmc.intChannel.cache_clear()                 # device type / int channels changed
+        qmc.clearLCDs()
+        qmc.redraw(recomputeAllDeltas=False)
+        _log.info('APIBridge: device set to %s (id %s)', names[dev_id - 1], dev_id)
+
+    def _set_sampling(self, payload:dict[str, Any]) -> None:
+        # set the device sampling interval (qmc.delay, in ms). Distinct from config{interval_ms},
+        # which sets the telemetry *push* rate. Clamp to [qmc.min_delay, 30000].
+        if 'interval_ms' not in payload:
+            return
+        try:
+            ms = int(payload['interval_ms'])
+        except (ValueError, TypeError):
+            return
+        qmc = self.aw.qmc
+        lo = int(getattr(qmc, 'min_delay', 100))
+        qmc.delay = max(lo, min(30000, ms))
+        _log.info('APIBridge: sampling interval set to %s ms', qmc.delay)
 
     def _maybe_start_simulator(self) -> None:
         # dev/test only: if ARTISAN_SIMULATE=<path.alog> is set, replay it headless (no hardware).

@@ -59,6 +59,10 @@ def _make_bridge(port: int = 0) -> APIBridge:
     qmc.specialeventstype = []
     qmc.specialeventsvalue = []
     qmc.specialeventsStrings = []
+    qmc.devices = ['Omega HH806AU', 'MODBUS', 'NONE', '+MODBUS 34', '-Probat Middleware', 'S7', 'WebSocket']
+    qmc.device = 3          # index 2 -> 'NONE' in the synthetic list (id = index + 1)
+    qmc.delay = 2000
+    qmc.min_delay = 100
     aw.qmc = qmc
     aw.moveslider = MagicMock()
     aw.fireslideraction = MagicMock()
@@ -416,3 +420,94 @@ def test_simulator_hook_starts_replay(monkeypatch: pytest.MonkeyPatch) -> None:
     assert _aw(bridge).qmc.safesaveflag is False
     _aw(bridge).qmc.toggleMonitorSignal.emit.assert_called_once()
     _aw(bridge).qmc.toggleRecorderSignal.emit.assert_called_once()
+
+
+# --- device catalog ----------------------------------------------------------------------------
+
+def test_device_catalog_filters_extra_and_hidden() -> None:
+    cat = APIBridge._device_catalog(_make_bridge().aw.qmc)
+    names = [d['name'] for d in cat]
+    assert names == ['Omega HH806AU', 'MODBUS', 'NONE', 'S7', 'WebSocket']  # '+MODBUS 34' and '-Probat…' dropped
+    assert [d['id'] for d in cat] == [1, 2, 3, 6, 7]                        # id = index + 1
+
+def test_current_device_shape() -> None:
+    cur = APIBridge._current_device(_make_bridge().aw.qmc)
+    assert cur == {'id': 3, 'name': 'NONE'}
+
+def test_current_device_fuji_special_id0() -> None:
+    q = _make_bridge().aw.qmc
+    q.device = 0
+    assert APIBridge._current_device(q) == {'id': 0, 'name': 'Fuji PID'}
+
+def test_devices_block() -> None:
+    d = _make_bridge()._devices()
+    assert set(d) == {'catalog', 'current', 'sampling_ms'}
+    assert d['sampling_ms'] == 2000
+    assert d['current'] == {'id': 3, 'name': 'NONE'}
+
+def test_hello_advertises_devices_and_new_commands() -> None:
+    hello = _make_bridge()._hello()
+    assert set(hello['commands']) >= {'device', 'sampling'}
+    assert 'devices' in hello
+    assert hello['devices']['current']['name'] == 'NONE'
+    assert isinstance(hello['devices']['catalog'], list)
+
+
+# --- device set --------------------------------------------------------------------------------
+
+def test_device_set_changes_device_and_reinits() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'device', 'action': 'set', 'id': 2})  # 'MODBUS'
+    qmc = _aw(bridge).qmc
+    assert qmc.device == 2
+    qmc.intChannel.cache_clear.assert_called_once()
+    qmc.clearLCDs.assert_called_once()
+    qmc.redraw.assert_called_once_with(recomputeAllDeltas=False)
+
+def test_device_set_rejects_extra_channel_entry() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'device', 'action': 'set', 'id': 4})  # '+MODBUS 34'
+    assert _aw(bridge).qmc.device == 3  # unchanged
+    _aw(bridge).qmc.redraw.assert_not_called()
+
+def test_device_set_rejects_out_of_range() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'device', 'action': 'set', 'id': 999})
+    assert _aw(bridge).qmc.device == 3
+    _aw(bridge).qmc.redraw.assert_not_called()
+
+def test_device_set_refused_while_sampling() -> None:
+    bridge = _make_bridge()
+    _aw(bridge).qmc.flagon = True
+    bridge._dispatch({'cmd': 'device', 'action': 'set', 'id': 2})
+    assert _aw(bridge).qmc.device == 3  # unchanged: no swap mid-roast
+    _aw(bridge).qmc.redraw.assert_not_called()
+
+def test_device_set_ignores_non_numeric_id() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'device', 'action': 'set', 'id': 'MODBUS'})
+    assert _aw(bridge).qmc.device == 3
+
+
+# --- sampling ----------------------------------------------------------------------------------
+
+def test_sampling_sets_delay() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'sampling', 'interval_ms': 1000})
+    assert _aw(bridge).qmc.delay == 1000
+
+def test_sampling_clamps_to_min_delay() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'sampling', 'interval_ms': 10})
+    assert _aw(bridge).qmc.delay == 100  # qmc.min_delay floor
+
+def test_sampling_clamps_to_max() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'sampling', 'interval_ms': 999999})
+    assert _aw(bridge).qmc.delay == 30000
+
+def test_sampling_ignores_non_numeric() -> None:
+    bridge = _make_bridge()
+    before = _aw(bridge).qmc.delay
+    bridge._dispatch({'cmd': 'sampling', 'interval_ms': 'slow'})
+    assert _aw(bridge).qmc.delay == before
