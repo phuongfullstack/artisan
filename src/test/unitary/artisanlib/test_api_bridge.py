@@ -63,6 +63,33 @@ def _make_bridge(port: int = 0) -> APIBridge:
     qmc.device = 3          # index 2 -> 'NONE' in the synthetic list (id = index + 1)
     qmc.delay = 2000
     qmc.min_delay = 100
+    # --- roast-properties metadata (Plan 7) ---
+    qmc.title = 'Roaster Scope'
+    qmc.beans = 'Ethiopia Guji'
+    qmc.weight = (1000.0, 850.0, 'g')
+    qmc.volume = (0.0, 0.0, 'l')
+    qmc.density = (700.0, 'g', 1.0, 'l')
+    qmc.density_roasted = (560.0, 'g', 1.0, 'l')
+    qmc.moisture_greens = 11.5
+    qmc.moisture_roasted = 2.0
+    qmc.whole_color = 55.0
+    qmc.ground_color = 62.0
+    qmc.color_system_idx = 1
+    qmc.beansize_min = 14
+    qmc.beansize_max = 18
+    qmc.roastbatchprefix = '#'
+    qmc.roastbatchnr = 42
+    qmc.roastbatchpos = 1
+    qmc.roastepoch = 1700000000
+    qmc.roastertype = 'Test Roaster'
+    qmc.roastersize = 5.0
+    qmc.ambientTemp = 20.0
+    qmc.ambient_humidity = 50.0
+    qmc.ambient_pressure = 1013.0
+    qmc.roastingnotes = 'notes'
+    qmc.cuppingnotes = 'cupping'
+    qmc.calcEnergyuse = MagicMock(return_value=(
+        {'BTU_batch': 1234.5, 'CO2_batch': 678.9, 'CO2_batch_per_green_kg': 0.68}, []))
     aw.qmc = qmc
     aw.moveslider = MagicMock()
     aw.fireslideraction = MagicMock()
@@ -511,3 +538,91 @@ def test_sampling_ignores_non_numeric() -> None:
     before = _aw(bridge).qmc.delay
     bridge._dispatch({'cmd': 'sampling', 'interval_ms': 'slow'})
     assert _aw(bridge).qmc.delay == before
+
+
+# --- roast properties --------------------------------------------------------------------------
+
+def test_energy_summary_shape() -> None:
+    e = APIBridge._energy_summary(_make_bridge().aw.qmc)
+    assert e == {'btu_batch': 1234.5, 'co2_batch': 678.9,
+                 'co2_per_green_kg': 0.68, 'energy_unit': 'BTU'}
+
+def test_energy_summary_is_none_when_calc_raises() -> None:
+    q = _make_bridge().aw.qmc
+    q.calcEnergyuse = MagicMock(side_effect=RuntimeError('no data'))
+    e = APIBridge._energy_summary(q)
+    assert e == {'btu_batch': None, 'co2_batch': None,
+                 'co2_per_green_kg': None, 'energy_unit': 'BTU'}
+
+def test_properties_block_shape() -> None:
+    p = APIBridge._properties_block(_make_bridge().aw.qmc)
+    assert p['title'] == 'Roaster Scope'
+    assert p['beans'] == 'Ethiopia Guji'
+    assert p['weight_in'] == 1000.0 and p['weight_out'] == 850.0 and p['weight_unit'] == 'g'
+    assert p['density'] == 700.0 and p['density_roasted'] == 560.0
+    assert p['moisture_greens'] == 11.5 and p['moisture_roasted'] == 2.0
+    assert p['whole_color'] == 55.0 and p['ground_color'] == 62.0
+    assert p['color_system_idx'] == 1
+    assert p['beansize_min'] == 14 and p['beansize_max'] == 18
+    assert p['batch_prefix'] == '#' and p['batch_nr'] == 42 and p['batch_pos'] == 1
+    assert p['roast_epoch'] == 1700000000
+    assert p['roastertype'] == 'Test Roaster' and p['roastersize'] == 5.0
+    assert p['ambient_temp'] == 20.0 and p['ambient_humidity'] == 50.0 and p['ambient_pressure'] == 1013.0
+    assert p['roasting_notes'] == 'notes' and p['cupping_notes'] == 'cupping'
+    assert p['energy']['btu_batch'] == 1234.5
+
+def test_properties_block_is_json_serializable() -> None:
+    json.dumps(APIBridge._properties_block(_make_bridge().aw.qmc))  # must not raise
+
+def test_snapshot_carries_properties() -> None:
+    s = _make_bridge()._snapshot()
+    assert 'properties' in s
+    assert s['properties']['beans'] == 'Ethiopia Guji'
+
+def test_properties_get_pushes_snapshot_noop_when_not_started() -> None:
+    _make_bridge()._dispatch({'cmd': 'properties', 'action': 'get'})  # loop None -> must not raise
+
+def test_properties_set_scalar_fields() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'properties', 'action': 'set', 'props': {
+        'title': 'Kenya AA', 'beans': 'Nyeri', 'moisture_greens': 10.2,
+        'whole_color': 48.0, 'batch_nr': 7, 'ambient_temp': 21.5,
+        'roasting_notes': 'city+', 'beansize_max': 20}})
+    q = _aw(bridge).qmc
+    assert q.title == 'Kenya AA' and q.beans == 'Nyeri'
+    assert q.moisture_greens == 10.2 and q.whole_color == 48.0
+    assert q.roastbatchnr == 7 and q.ambientTemp == 21.5
+    assert q.roastingnotes == 'city+' and q.beansize_max == 20
+
+def test_properties_set_weight_preserves_unmentioned_tuple_slots() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'properties', 'action': 'set', 'props': {'weight_in': 1200.0}})
+    q = _aw(bridge).qmc
+    assert q.weight == (1200.0, 850.0, 'g')  # out + unit preserved from the fixture tuple
+
+def test_properties_set_weight_all_slots() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'properties', 'action': 'set',
+                      'props': {'weight_in': 1000.0, 'weight_out': 800.0, 'weight_unit': 'Kg'}})
+    assert _aw(bridge).qmc.weight == (1000.0, 800.0, 'Kg')
+
+def test_properties_set_density_keeps_tuple_shape() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'properties', 'action': 'set', 'props': {'density': 720.0}})
+    assert _aw(bridge).qmc.density == (720.0, 'g', 1.0, 'l')
+
+def test_properties_set_rejects_non_finite_float() -> None:
+    bridge = _make_bridge()
+    before = _aw(bridge).qmc.moisture_greens
+    bridge._dispatch({'cmd': 'properties', 'action': 'set', 'props': {'moisture_greens': float('inf')}})
+    assert _aw(bridge).qmc.moisture_greens == before  # unchanged
+
+def test_properties_set_ignores_unknown_keys() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'properties', 'action': 'set', 'props': {'bogus': 1}})  # must not raise
+
+def test_properties_set_without_props_is_noop() -> None:
+    bridge = _make_bridge()
+    before = _aw(bridge).qmc.title
+    bridge._dispatch({'cmd': 'properties', 'action': 'set'})
+    assert _aw(bridge).qmc.title == before

@@ -64,7 +64,7 @@ PROTOCOL_VERSION: Final[int] = 1
 # the accepted command verbs; anything else is ignored
 _COMMANDS: Final[list[str]] = [
     'monitor', 'record', 'mark', 'event', 'slider', 'pid',
-    'snapshot', 'profile', 'config', 'device', 'sampling', 'ping']
+    'snapshot', 'profile', 'config', 'device', 'sampling', 'properties', 'ping']
 
 
 class APIBridge(QObject):
@@ -315,6 +315,58 @@ class APIBridge(QObject):
             })
         return out
 
+    @staticmethod
+    def _energy_summary(qmc:Any) -> dict[str, float|str|None]:
+        # read-only energy/CO2 rollup from Artisan's own model (canvas.calcEnergyuse); we do not
+        # re-implement the energy calculation. Values are BTU / grams CO2; the client formats/units.
+        empty:dict[str, float|str|None] = {'btu_batch': None, 'co2_batch': None,
+                                           'co2_per_green_kg': None, 'energy_unit': 'BTU'}
+        try:
+            metrics, _ = qmc.calcEnergyuse()
+        except Exception as e: # pylint: disable=broad-except
+            _log.exception(e)
+            return empty
+
+        def g(key:str) -> float|None:
+            v = metrics.get(key)
+            return float(v) if isinstance(v, (int, float)) else None
+        return {'btu_batch': g('BTU_batch'), 'co2_batch': g('CO2_batch'),
+                'co2_per_green_kg': g('CO2_batch_per_green_kg'), 'energy_unit': 'BTU'}
+
+    @staticmethod
+    def _properties_block(qmc:Any) -> dict[str, Any]:
+        # compact, documented roast-metadata block mapped 1:1 to existing qmc attributes.
+        # weight/volume are (in, out, unit); density[0] is g/l (see canvas.py comments).
+        weight = qmc.weight
+        volume = qmc.volume
+        return {
+            'title': str(qmc.title),
+            'beans': str(qmc.beans),
+            'weight_in': float(weight[0]), 'weight_out': float(weight[1]), 'weight_unit': str(weight[2]),
+            'volume_in': float(volume[0]), 'volume_out': float(volume[1]), 'volume_unit': str(volume[2]),
+            'density': float(qmc.density[0]),
+            'density_roasted': float(qmc.density_roasted[0]),
+            'moisture_greens': float(qmc.moisture_greens),
+            'moisture_roasted': float(qmc.moisture_roasted),
+            'whole_color': float(qmc.whole_color),
+            'ground_color': float(qmc.ground_color),
+            'color_system_idx': int(qmc.color_system_idx),
+            'beansize_min': int(qmc.beansize_min),
+            'beansize_max': int(qmc.beansize_max),
+            'batch_prefix': str(qmc.roastbatchprefix),
+            'batch_nr': int(qmc.roastbatchnr),
+            'batch_pos': int(qmc.roastbatchpos),
+            'roast_epoch': int(qmc.roastepoch),
+            'roastertype': str(qmc.roastertype),
+            'roastersize': float(qmc.roastersize),
+            'ambient_temp': float(qmc.ambientTemp),
+            'ambient_humidity': float(qmc.ambient_humidity),
+            'ambient_pressure': float(qmc.ambient_pressure),
+            'roasting_notes': str(qmc.roastingnotes),
+            'cupping_notes': str(qmc.cuppingnotes),
+            'energy': APIBridge._energy_summary(qmc),
+        }
+
     def _snapshot(self) -> dict[str, Any]:
         qmc = self.aw.qmc
         return {
@@ -331,6 +383,7 @@ class APIBridge(QObject):
             'events': self._events(qmc),
             'phases': self._phases(qmc),
             'background_loaded': getattr(qmc, 'backgroundprofile', None) is not None,
+            'properties': self._properties_block(qmc),
         }
 
     def _collect(self) -> dict[str, Any]:
@@ -416,6 +469,8 @@ class APIBridge(QObject):
                 self._set_device(payload)
             elif cmd == 'sampling':
                 self._set_sampling(payload)
+            elif cmd == 'properties':
+                self._properties(payload)
         except Exception as e: # pylint: disable=broad-except
             _log.exception(e)
 
@@ -524,6 +579,72 @@ class APIBridge(QObject):
         lo = int(getattr(qmc, 'min_delay', 100))
         qmc.delay = max(lo, min(30000, ms))
         _log.info('APIBridge: sampling interval set to %s ms', qmc.delay)
+
+    # roast-properties field setters keyed by JSON name; each maps to the qmc attribute the
+    # GPL roast-properties dialog writes. floats are validated finite before assignment.
+    _STR_FIELDS:Final[dict[str, str]] = {
+        'title': 'title', 'beans': 'beans',
+        'roasting_notes': 'roastingnotes', 'cupping_notes': 'cuppingnotes'}
+    _FLOAT_FIELDS:Final[dict[str, str]] = {
+        'moisture_greens': 'moisture_greens', 'moisture_roasted': 'moisture_roasted',
+        'whole_color': 'whole_color', 'ground_color': 'ground_color',
+        'ambient_temp': 'ambientTemp', 'ambient_humidity': 'ambient_humidity',
+        'ambient_pressure': 'ambient_pressure', 'roastersize': 'roastersize'}
+    _INT_FIELDS:Final[dict[str, str]] = {
+        'beansize_min': 'beansize_min', 'beansize_max': 'beansize_max',
+        'batch_nr': 'roastbatchnr', 'color_system_idx': 'color_system_idx'}
+
+    def _set_properties(self, props:dict[str, Any]) -> None:
+        qmc = self.aw.qmc
+        for key, attr in self._STR_FIELDS.items():
+            if key in props:
+                setattr(qmc, attr, str(props[key])[:2000])
+        for key, attr in self._FLOAT_FIELDS.items():
+            if key in props:
+                try:
+                    v = float(props[key])
+                except (ValueError, TypeError):
+                    continue
+                if math.isfinite(v):
+                    setattr(qmc, attr, v)
+        for key, attr in self._INT_FIELDS.items():
+            if key in props:
+                try:
+                    setattr(qmc, attr, int(props[key]))
+                except (ValueError, TypeError):
+                    continue
+        # weight tuple (in, out, unit): patch only the mentioned slots
+        if any(k in props for k in ('weight_in', 'weight_out', 'weight_unit')):
+            w = qmc.weight
+            try:
+                wi = float(props.get('weight_in', w[0]))
+                wo = float(props.get('weight_out', w[1]))
+            except (ValueError, TypeError):
+                wi, wo = float(w[0]), float(w[1])
+            wu = str(props.get('weight_unit', w[2]))
+            if math.isfinite(wi) and math.isfinite(wo):
+                qmc.weight = (wi, wo, wu)
+        # green-bean density: keep Artisan's fixed (value, 'g', 1, 'l') tuple shape
+        if 'density' in props:
+            try:
+                d0 = float(props['density'])
+            except (ValueError, TypeError):
+                d0 = float('nan')
+            if math.isfinite(d0):
+                d = qmc.density
+                qmc.density = (d0, d[1], d[2], d[3])
+
+    def _properties(self, payload:dict[str, Any]) -> None:
+        action = str(payload.get('action', 'get'))
+        if action == 'set':
+            props = payload.get('props')
+            if isinstance(props, dict):
+                self._set_properties(props)
+            self._push_snapshot() # echo the updated block back so all clients reconcile
+        elif action == 'get':
+            self._push_snapshot()
+        else:
+            _log.warning('APIBridge: unknown properties action %r', action)
 
     def _maybe_start_simulator(self) -> None:
         # dev/test only: if ARTISAN_SIMULATE=<path.alog> is set, replay it headless (no hardware).
