@@ -962,7 +962,15 @@ def test_hello_unit_follows_mode() -> None:
 # --- events (custom-button) config (Plan 13) ---------------------------------------------------
 
 def test_hello_advertises_event_types() -> None:
-    assert _make_bridge()._hello()['events']['types'] == ['Air', 'Drum', 'Damper', 'Burner']
+    assert _make_bridge()._hello()['event_config']['types'] == ['Air', 'Drum', 'Damper', 'Burner']
+
+def test_snapshot_advertises_event_types() -> None:
+    assert _make_bridge()._snapshot()['event_config']['types'] == ['Air', 'Drum', 'Damper', 'Burner']
+
+def test_events_set_reflects_in_snapshot() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'events', 'action': 'set', 'labels': ['Gas', 'Fan', 'Drum', 'Cool']})
+    assert b._snapshot()['event_config']['types'] == ['Gas', 'Fan', 'Drum', 'Cool']
 
 def test_events_set_writes_first_four_etypes() -> None:
     b = _make_bridge()

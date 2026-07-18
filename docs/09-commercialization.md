@@ -186,10 +186,12 @@ ARTISAN_API_BRIDGE_PORT=8765 python artisan.py        # add QT_QPA_PLATFORM=offs
   entries are filtered out); `id` is the Artisan device id (`qmc.devices` index + 1).
   `unit` is the engine's **native** temperature scale (`"C"`/`"F"`, from `qmc.mode`); the client
   converts for display and never asks the engine to switch scale (avoids mid-roast series corruption
-  and headless modal stalls). `events` carries the 4 custom-event button type names
-  (`{"types":[…]}` from `qmc.etypes[:4]`); the client renames them via `{"cmd":"events","action":"set","labels":[4]}`.
+  and headless modal stalls). `event_config` carries the 4 custom-event button type names
+  (`{"types":[…]}` from `qmc.etypes[:4]`, distinct from the `events[]` roast-event log below); the
+  client renames them via `{"cmd":"events","action":"set","labels":[4]}`; the change is echoed back
+  in `event_config` on both `hello` and every `snapshot`.
 - The client requests `{"cmd":"snapshot"}` (and does so on every (re)connect) to receive a full
-  `{"type":"snapshot", protocol, unit, n, state, timex[], bt[], et[], ror_bt[], ror_et[], timeindex[8], events[], phases, background_loaded}`.
+  `{"type":"snapshot", protocol, unit, n, state, timex[], bt[], et[], ror_bt[], ror_et[], timeindex[8], events[], phases, background_loaded, event_config}`.
 - It streams `{"type":"telemetry", n, state:{monitoring,recording}, t, et, bt, ror_et, ror_bt, timeindex[8], phases:{tp,dry,mai,dev}, events_count, background_loaded}` at ~4 Hz (configurable).
 - Clients send commands: `monitor{on}`, `record{on}`, `mark{milestone}`, `event{type,value,description}`,
   `slider{n,value}`, `pid{on,sv}`, `snapshot{}`, `profile{action,path}`, `config{interval_ms}`,

@@ -221,7 +221,7 @@ class APIBridge(QObject):
         return {'type': 'hello', 'protocol': PROTOCOL_VERSION, 'commands': _COMMANDS,
                 'milestones': sorted(_MARK_MILESTONES), 'interval_ms': self._interval_ms,
                 'devices': self._devices(),
-                'events': self._event_config(),  # custom-event button type names (etypes[:4])
+                'event_config': self._event_config(),  # custom-event button type names (etypes[:4])
                 'unit': self.aw.qmc.mode}  # engine's native temperature unit ('C'/'F'); client converts on display
 
     def _event_config(self) -> dict[str, Any]:
@@ -481,6 +481,7 @@ class APIBridge(QObject):
             'bg_et': list(qmc.temp1B),
             'properties': self._properties_block(qmc),
             'pid': self._pid_state(self.aw),
+            'event_config': self._event_config(),  # echoed here too so events{set} reflects via snapshot
         }
 
     def _collect(self) -> dict[str, Any]:
