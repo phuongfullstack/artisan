@@ -733,6 +733,8 @@ class APIBridge(QObject):
             if not path:
                 return
             self.aw.loadBackgroundSignal.emit(path, True) # queued -> loads on the GUI thread
+        elif action == 'clearBackground':
+            self.aw.deleteBackground() # aw method (main.py); runs on the GUI thread (dispatch is queued there)
         elif action == 'read':
             if not path:
                 return

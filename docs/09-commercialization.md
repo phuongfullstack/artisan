@@ -156,7 +156,7 @@ mapped to signals that already exist on `aw` / `aw.qmc`:
 | `event(type, value, [description])` | `recordextraevent()` ([main.py:11576](../src/artisanlib/main.py#L11576)) |
 | `slider(n, value)` | `moveslider` / `fireslideraction` |
 | `pid(on\|off\|sv=…)` | `PIDcontrol` API ([pid_control.py](../src/artisanlib/pid_control.py)) |
-| `profile(load\|save\|loadBackground, path)` | file I/O ([main.py fileSave/loadFile](../src/artisanlib/main.py#L17370)) |
+| `profile(load\|save\|loadBackground\|clearBackground, path)` | file I/O + background overlay ([main.py fileSave/loadFile](../src/artisanlib/main.py#L17370), [deleteBackground](../src/artisanlib/main.py#L25695)) |
 
 All control signals already exist and are invoked internally or via the narrow `wsport` device path —
 the bridge simply exposes them over a clean protocol. Emit signals (don't call widget methods directly)

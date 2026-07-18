@@ -99,6 +99,7 @@ def _make_bridge(port: int = 0) -> APIBridge:
     aw.fileSave = MagicMock(return_value=True)
     aw.loadFile = MagicMock()
     aw.loadBackgroundSignal = MagicMock()
+    aw.deleteBackground = MagicMock()
     aw.exportCSV = MagicMock(return_value=True)
     aw.exportJSON = MagicMock(return_value=True)
     aw.importCSV = MagicMock(return_value=True)
@@ -376,6 +377,11 @@ def test_profile_load_background() -> None:
     bridge = _make_bridge()
     bridge._dispatch({'cmd': 'profile', 'action': 'loadBackground', 'path': 'C:/roasts/bg.alog'})
     _aw(bridge).loadBackgroundSignal.emit.assert_called_once_with('C:/roasts/bg.alog', True)
+
+def test_profile_clear_background_calls_delete() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'profile', 'action': 'clearBackground'})
+    _aw(bridge).deleteBackground.assert_called_once_with()
 
 def test_profile_save_falls_back_to_curfile() -> None:
     bridge = _make_bridge()
