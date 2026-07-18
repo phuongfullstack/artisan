@@ -68,7 +68,7 @@ PROTOCOL_VERSION: Final[int] = 1
 _COMMANDS: Final[list[str]] = [
     'monitor', 'record', 'mark', 'event', 'slider', 'pid',
     'snapshot', 'profile', 'config', 'device', 'sampling', 'properties', 'alarms', 'io',
-    'events', 'ping']
+    'events', 'batch', 'ping']
 
 # third-party profile READERS reachable via aw.importExternal (module, extractor fn, file glob).
 # Artisan already ships these parsers; the bridge only routes a format string to the right one.
@@ -242,6 +242,23 @@ class APIBridge(QObject):
         for i, name in enumerate(clean):
             self.aw.qmc.etypes[i] = name  # keep etypes[4]='--' sentinel untouched
         self._push_snapshot()  # echo the change back to clients
+
+    def _set_batch(self, payload:dict[str, Any]) -> None:
+        # toggles Artisan's own auto-increment batch-counter system (qmc.batchcounter == -1 is
+        # "inactive"; >= 0 is "active" and qmc.incBatchCounter() - already wired to DROP - bumps it).
+        # The bridge adds no new increment logic; it only flips the on/off switch.
+        if str(payload.get('action', '')) != 'set':
+            return
+        active = payload.get('active')
+        if not isinstance(active, bool):
+            _log.warning('APIBridge: batch set needs a boolean "active", got %r', active)
+            return
+        qmc = self.aw.qmc
+        if active and qmc.batchcounter < 0:
+            qmc.batchcounter = 0  # start counting; first DROP after this becomes batch #1
+        elif not active:
+            qmc.batchcounter = -1
+        self._push_snapshot()  # echo the new state back (properties.batch_active/batch_counter)
 
     async def _ws_handler(self, request:'Request') -> 'web.StreamResponse':
         if not self._auth_ok(request):
@@ -448,6 +465,8 @@ class APIBridge(QObject):
             'batch_prefix': str(qmc.roastbatchprefix),
             'batch_nr': int(qmc.roastbatchnr),
             'batch_pos': int(qmc.roastbatchpos),
+            'batch_active': bool(qmc.batchcounter > -1),  # auto-increment system on/off
+            'batch_counter': int(qmc.batchcounter),  # global running counter (increments on DROP)
             'roast_epoch': int(qmc.roastepoch),
             'roastertype': str(qmc.roastertype),
             'roastersize': float(qmc.roastersize),
@@ -666,6 +685,8 @@ class APIBridge(QObject):
                 self._io(payload)
             elif cmd == 'events':
                 self._set_event_config(payload)
+            elif cmd == 'batch':
+                self._set_batch(payload)
         except Exception as e: # pylint: disable=broad-except
             _log.exception(e)
 

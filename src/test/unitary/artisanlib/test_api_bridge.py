@@ -85,6 +85,7 @@ def _make_bridge(port: int = 0) -> APIBridge:
     qmc.roastbatchprefix = '#'
     qmc.roastbatchnr = 42
     qmc.roastbatchpos = 1
+    qmc.batchcounter = -1  # auto-batch inactive by default (matches Artisan's own default)
     qmc.roastepoch = 1700000000
     qmc.roastertype = 'Test Roaster'
     qmc.roastersize = 5.0
@@ -608,6 +609,7 @@ def test_properties_block_shape() -> None:
     assert p['color_system_idx'] == 1
     assert p['beansize_min'] == 14 and p['beansize_max'] == 18
     assert p['batch_prefix'] == '#' and p['batch_nr'] == 42 and p['batch_pos'] == 1
+    assert p['batch_active'] is False and p['batch_counter'] == -1
     assert p['roast_epoch'] == 1700000000
     assert p['roastertype'] == 'Test Roaster' and p['roastersize'] == 5.0
     assert p['ambient_temp'] == 20.0 and p['ambient_humidity'] == 50.0 and p['ambient_pressure'] == 1013.0
@@ -987,3 +989,34 @@ def test_events_set_empty_label_is_noop() -> None:
     b = _make_bridge()
     b._dispatch({'cmd': 'events', 'action': 'set', 'labels': ['Gas', '', 'Drum', 'Cool']})
     assert list(_aw(b).qmc.etypes[:4]) == ['Air', 'Drum', 'Damper', 'Burner']
+
+
+# --- auto-batch (Plan 13) -----------------------------------------------------------------------
+
+def test_batch_activate_starts_counter_at_zero() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'batch', 'action': 'set', 'active': True})
+    assert _aw(b).qmc.batchcounter == 0
+
+def test_batch_deactivate_sets_counter_to_minus_one() -> None:
+    b = _make_bridge()
+    _aw(b).qmc.batchcounter = 5
+    b._dispatch({'cmd': 'batch', 'action': 'set', 'active': False})
+    assert _aw(b).qmc.batchcounter == -1
+
+def test_batch_activate_when_already_active_keeps_counter() -> None:
+    b = _make_bridge()
+    _aw(b).qmc.batchcounter = 7
+    b._dispatch({'cmd': 'batch', 'action': 'set', 'active': True})
+    assert _aw(b).qmc.batchcounter == 7  # already running; do not reset an in-progress count
+
+def test_batch_set_reflects_in_snapshot_properties() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'batch', 'action': 'set', 'active': True})
+    p = b._snapshot()['properties']
+    assert p['batch_active'] is True and p['batch_counter'] == 0
+
+def test_batch_set_non_bool_active_is_noop() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'batch', 'action': 'set', 'active': 'yes'})
+    assert _aw(b).qmc.batchcounter == -1  # fixture default unchanged

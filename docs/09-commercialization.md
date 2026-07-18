@@ -205,12 +205,18 @@ ARTISAN_API_BRIDGE_PORT=8765 python artisan.py        # add QT_QPA_PLATFORM=offs
   table remain configured in Artisan's own dialogs and are out of scope for this API version.
 - The `snapshot` frame additionally carries a `properties` object — the roast metadata
   (`title, beans, weight_in/out/unit, volume_*, density, density_roasted, moisture_greens/roasted,
-  whole_color/ground_color, color_system_idx, beansize_min/max, batch_prefix/nr/pos, roast_epoch,
-  roastertype, roastersize, ambient_temp/humidity/pressure, roasting_notes, cupping_notes`) plus a
-  read-only `energy` rollup (`btu_batch, co2_batch, co2_per_green_kg, energy_unit`). All keys map 1:1
-  to documented `aw.qmc` attributes; energy comes from `qmc.calcEnergyuse()`.
+  whole_color/ground_color, color_system_idx, beansize_min/max, batch_prefix/nr/pos, batch_active,
+  batch_counter, roast_epoch, roastertype, roastersize, ambient_temp/humidity/pressure, roasting_notes,
+  cupping_notes`) plus a read-only `energy` rollup (`btu_batch, co2_batch, co2_per_green_kg, energy_unit`).
+  All keys map 1:1 to documented `aw.qmc` attributes; energy comes from `qmc.calcEnergyuse()`.
+  `batch_active`/`batch_counter` reflect Artisan's own auto-increment batch system (`qmc.batchcounter`,
+  `-1`=inactive); the bridge adds no increment logic — `qmc.incBatchCounter()` (already wired to DROP)
+  does the counting.
 - Clients may send `properties{action:'get'}` (re-broadcasts a snapshot) and
   `properties{action:'set', props:{…}}` (validated attribute writes on the GUI thread, then a snapshot echo).
+- `{"cmd":"batch","action":"set","active":bool}` toggles the auto-batch system on/off; toggling on
+  from inactive starts the counter at 0 (next DROP becomes batch #1), toggling on while already active
+  leaves the running count untouched. Echoed via a snapshot (`properties.batch_active/batch_counter`).
 - The client may request `{"cmd":"profile","action":"read","path":"…"}` to receive a read-only
   `{"type":"profileData", protocol, path, title, mode, n, timex[], bt[], et[], timeindex[8], events[]}`
   deserialized from an `.alog` file. This mutates no engine state and is used to overlay/compare past roasts.
