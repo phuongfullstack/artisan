@@ -626,3 +626,46 @@ def test_properties_set_without_props_is_noop() -> None:
     before = _aw(bridge).qmc.title
     bridge._dispatch({'cmd': 'properties', 'action': 'set'})
     assert _aw(bridge).qmc.title == before
+
+
+# --- profile read / comparator ------------------------------------------------------------------
+
+_FAKE_PROFILE = {
+    'title': 'Ethiopia Guji',
+    'mode': 'C',
+    'timex': [0.0, 30.0, 60.0, 90.0, 120.0],
+    'temp1': [200.0, 150.0, 170.0, 200.0, 210.0],   # ET
+    'temp2': [200.0, 90.0, 150.0, 196.0, 205.0],    # BT
+    'timeindex': [0, 2, 3, 0, 0, 0, 4, 0],          # CHARGE@0 DRYend@2 FCs@3 DROP@4
+    'specialevents': [1],
+    'specialeventstype': [0],
+    'specialeventsvalue': [3.0],
+    'specialeventsStrings': ['gas 50'],
+}
+
+def test_profile_data_shape(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr('artisanlib.util.deserialize', lambda _p: dict(_FAKE_PROFILE))
+    d = APIBridge._profile_data('C:/roasts/guji.alog')
+    assert d['type'] == 'profileData'
+    assert d['protocol'] == 1
+    assert d['path'] == 'C:/roasts/guji.alog'
+    assert d['title'] == 'Ethiopia Guji'
+    assert d['mode'] == 'C'
+    assert d['n'] == 5
+    assert d['bt'] == [200.0, 90.0, 150.0, 196.0, 205.0]
+    assert d['et'] == [200.0, 150.0, 170.0, 200.0, 210.0]
+    assert d['timeindex'] == [0, 2, 3, 0, 0, 0, 4, 0]
+    assert d['events'] == [{'t': 30.0, 'type': 0, 'value': 3.0, 'description': 'gas 50'}]
+
+def test_profile_data_missing_file_is_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr('artisanlib.util.deserialize', lambda _p: {})
+    d = APIBridge._profile_data('C:/roasts/nope.alog')
+    assert d['type'] == 'profileData' and d['n'] == 0 and d['timex'] == []
+    assert d['timeindex'] == [-1, 0, 0, 0, 0, 0, 0, 0]
+
+def test_profile_read_dispatch_noop_when_not_started() -> None:
+    _make_bridge()._dispatch({'cmd': 'profile', 'action': 'read', 'path': 'C:/roasts/guji.alog'})  # loop None -> no raise
+
+def test_profile_read_without_path_is_noop() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'profile', 'action': 'read'})  # must not raise

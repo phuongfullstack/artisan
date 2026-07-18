@@ -423,6 +423,52 @@ class APIBridge(QObject):
         except Exception as e: # pylint: disable=broad-except
             _log.exception(e)
 
+    @staticmethod
+    def _profile_data(path:str) -> dict[str, Any]:
+        # read-only: deserialize an .alog to a clean, documented JSON frame WITHOUT touching the
+        # engine model. Lets a client load N past profiles for comparison as pure data.
+        from artisanlib.util import deserialize
+        profile = deserialize(path)
+        timex:list[float] = list(profile.get('timex', []))
+        et:list[float] = list(profile.get('temp1', []))   # Artisan temp1 == ET
+        bt:list[float] = list(profile.get('temp2', []))   # Artisan temp2 == BT
+        ti:list[int] = list(profile.get('timeindex', [-1, 0, 0, 0, 0, 0, 0, 0]))
+        idxs = profile.get('specialevents', [])
+        types = profile.get('specialeventstype', [])
+        values = profile.get('specialeventsvalue', [])
+        strings = profile.get('specialeventsStrings', [])
+        events:list[dict[str, Any]] = []
+        for i, ix in enumerate(idxs):
+            events.append({
+                't': timex[ix] if 0 <= ix < len(timex) else None,
+                'type': types[i] if i < len(types) else None,
+                'value': values[i] if i < len(values) else None,
+                'description': strings[i] if i < len(strings) else '',
+            })
+        return {
+            'type': 'profileData',
+            'protocol': PROTOCOL_VERSION,
+            'path': path,
+            'title': str(profile.get('title') or ''),
+            'mode': str(profile.get('mode') or ''),
+            'n': len(timex),
+            'timex': timex,
+            'bt': bt,
+            'et': et,
+            'timeindex': (ti + [-1, 0, 0, 0, 0, 0, 0, 0])[:8],
+            'events': events,
+        }
+
+    def _push_profile_data(self, path:str) -> None:
+        loop = self._loop
+        if loop is None:
+            return
+        try:
+            data = self._profile_data(path) # file read on the GUI thread; engine untouched
+            asyncio.run_coroutine_threadsafe(self._broadcast(data), loop)
+        except Exception as e: # pylint: disable=broad-except
+            _log.exception(e)
+
     # --- command dispatch (runs on the GUI thread via the queued signal) --------------------------
 
     @pyqtSlot(object)
@@ -525,6 +571,10 @@ class APIBridge(QObject):
             if not path:
                 return
             self.aw.loadBackgroundSignal.emit(path, True) # queued -> loads on the GUI thread
+        elif action == 'read':
+            if not path:
+                return
+            self._push_profile_data(path) # broadcast the deserialized arrays; no engine mutation
         else:
             _log.warning('APIBridge: unknown profile action %r', action)
 
