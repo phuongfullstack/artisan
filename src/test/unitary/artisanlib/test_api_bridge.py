@@ -63,6 +63,7 @@ def _make_bridge(port: int = 0) -> APIBridge:
     qmc.specialeventsvalue = []
     qmc.specialeventsStrings = []
     qmc.mode = 'C'          # engine native temperature unit ('C'/'F'); serializable for hello/snapshot
+    qmc.etypes = ['Air', 'Drum', 'Damper', 'Burner', '--']  # custom-event button type names
     qmc.devices = ['Omega HH806AU', 'MODBUS', 'NONE', '+MODBUS 34', '-Probat Middleware', 'S7', 'WebSocket']
     qmc.device = 3          # index 2 -> 'NONE' in the synthetic list (id = index + 1)
     qmc.delay = 2000
@@ -956,3 +957,25 @@ def test_hello_unit_follows_mode() -> None:
     _aw(bridge).qmc.mode = 'F'
     assert bridge._hello()['unit'] == 'F'
     assert bridge._snapshot()['unit'] == 'F'
+
+
+# --- events (custom-button) config (Plan 13) ---------------------------------------------------
+
+def test_hello_advertises_event_types() -> None:
+    assert _make_bridge()._hello()['events']['types'] == ['Air', 'Drum', 'Damper', 'Burner']
+
+def test_events_set_writes_first_four_etypes() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'events', 'action': 'set', 'labels': ['Gas', 'Fan', 'Drum', 'Cool']})
+    assert list(_aw(b).qmc.etypes[:4]) == ['Gas', 'Fan', 'Drum', 'Cool']
+    assert _aw(b).qmc.etypes[4] == '--'  # sentinel untouched
+
+def test_events_set_wrong_length_is_noop() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'events', 'action': 'set', 'labels': ['Gas', 'Fan']})
+    assert list(_aw(b).qmc.etypes[:4]) == ['Air', 'Drum', 'Damper', 'Burner']
+
+def test_events_set_empty_label_is_noop() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'events', 'action': 'set', 'labels': ['Gas', '', 'Drum', 'Cool']})
+    assert list(_aw(b).qmc.etypes[:4]) == ['Air', 'Drum', 'Damper', 'Burner']

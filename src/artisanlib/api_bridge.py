@@ -67,7 +67,8 @@ PROTOCOL_VERSION: Final[int] = 1
 # the accepted command verbs; anything else is ignored
 _COMMANDS: Final[list[str]] = [
     'monitor', 'record', 'mark', 'event', 'slider', 'pid',
-    'snapshot', 'profile', 'config', 'device', 'sampling', 'properties', 'alarms', 'io', 'ping']
+    'snapshot', 'profile', 'config', 'device', 'sampling', 'properties', 'alarms', 'io',
+    'events', 'ping']
 
 # third-party profile READERS reachable via aw.importExternal (module, extractor fn, file glob).
 # Artisan already ships these parsers; the bridge only routes a format string to the right one.
@@ -220,7 +221,27 @@ class APIBridge(QObject):
         return {'type': 'hello', 'protocol': PROTOCOL_VERSION, 'commands': _COMMANDS,
                 'milestones': sorted(_MARK_MILESTONES), 'interval_ms': self._interval_ms,
                 'devices': self._devices(),
+                'events': self._event_config(),  # custom-event button type names (etypes[:4])
                 'unit': self.aw.qmc.mode}  # engine's native temperature unit ('C'/'F'); client converts on display
+
+    def _event_config(self) -> dict[str, Any]:
+        # the 4 custom-event button type names (Artisan's qmc.etypes[0..3]; etypes[4] is the '--' sentinel)
+        return {'types': [str(t) for t in list(self.aw.qmc.etypes)[:4]]}
+
+    def _set_event_config(self, payload:dict[str, Any]) -> None:
+        if str(payload.get('action', '')) != 'set':
+            return
+        labels = payload.get('labels')
+        if not isinstance(labels, list) or len(labels) != 4:
+            _log.warning('APIBridge: events set needs exactly 4 labels, got %r', labels)
+            return
+        clean = [str(x).strip() for x in labels]
+        if any(not c for c in clean):
+            _log.warning('APIBridge: events set rejects empty labels')
+            return
+        for i, name in enumerate(clean):
+            self.aw.qmc.etypes[i] = name  # keep etypes[4]='--' sentinel untouched
+        self._push_snapshot()  # echo the change back to clients
 
     async def _ws_handler(self, request:'Request') -> 'web.StreamResponse':
         if not self._auth_ok(request):
@@ -642,6 +663,8 @@ class APIBridge(QObject):
                 self._alarms_cmd(payload)
             elif cmd == 'io':
                 self._io(payload)
+            elif cmd == 'events':
+                self._set_event_config(payload)
         except Exception as e: # pylint: disable=broad-except
             _log.exception(e)
 
