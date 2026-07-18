@@ -218,6 +218,11 @@ ARTISAN_API_BRIDGE_PORT=8765 python artisan.py        # add QT_QPA_PLATFORM=offs
   `{action:"set",alarms:[…]}` replaces the alarm table. Each alarm record is
   `{enabled,guard,negguard,time,offset,source,cond,temperature,action,beep,description}` mapping to
   the parallel `aw.qmc.alarm*` arrays; the trigger state is reset on set.
+- Profile I/O: the client sends `{"cmd":"io","action":"export","format":"csv|json","path":…}` or
+  `{"cmd":"io","action":"import","format":"csv|json|cropster|giesen|petroncini","path":…}`; the server
+  runs Artisan's own file handler and replies with `{"type":"io_result",action,format,ok,path}`.
+  `{"cmd":"io","action":"recents"}` returns `{"type":"recents","files":[{"path","name"}]}` sourced from
+  Artisan's `recentFileList`. `.alog` save/open reuse the existing `profile{action,path}` command.
 
 **Security model.** The server binds to **localhost only** and is off unless the env var is set. Because
 browsers can reach localhost, the bridge mitigates **cross-site WebSocket hijacking (CSWSH)**: any
