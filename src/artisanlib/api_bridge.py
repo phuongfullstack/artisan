@@ -216,10 +216,11 @@ class APIBridge(QObject):
         }
 
     def _hello(self) -> dict[str, Any]:
-        """The handshake frame: protocol version, commands, milestones, push interval, device config."""
+        """The handshake frame: protocol version, commands, milestones, push interval, device config, unit."""
         return {'type': 'hello', 'protocol': PROTOCOL_VERSION, 'commands': _COMMANDS,
                 'milestones': sorted(_MARK_MILESTONES), 'interval_ms': self._interval_ms,
-                'devices': self._devices()}
+                'devices': self._devices(),
+                'unit': self.aw.qmc.mode}  # engine's native temperature unit ('C'/'F'); client converts on display
 
     async def _ws_handler(self, request:'Request') -> 'web.StreamResponse':
         if not self._auth_ok(request):
@@ -442,6 +443,7 @@ class APIBridge(QObject):
         return {
             'type': 'snapshot',
             'protocol': PROTOCOL_VERSION,
+            'unit': qmc.mode,  # engine's native temperature unit ('C'/'F')
             'n': len(qmc.timex),
             'state': {'monitoring': bool(qmc.flagon), 'recording': bool(qmc.flagstart)},
             'timex': list(qmc.timex),

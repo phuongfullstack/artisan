@@ -59,6 +59,7 @@ def _make_bridge(port: int = 0) -> APIBridge:
     qmc.specialeventstype = []
     qmc.specialeventsvalue = []
     qmc.specialeventsStrings = []
+    qmc.mode = 'C'          # engine native temperature unit ('C'/'F'); serializable for hello/snapshot
     qmc.devices = ['Omega HH806AU', 'MODBUS', 'NONE', '+MODBUS 34', '-Probat Middleware', 'S7', 'WebSocket']
     qmc.device = 3          # index 2 -> 'NONE' in the synthetic list (id = index + 1)
     qmc.delay = 2000
@@ -927,3 +928,20 @@ def test_io_import_without_path_is_noop() -> None:
     b = _make_bridge()
     b._dispatch({'cmd': 'io', 'action': 'import', 'format': 'csv'})
     _aw(b).importCSV.assert_not_called()
+
+
+# --- native temperature unit (Plan 11) ---------------------------------------------------------
+
+def test_hello_advertises_unit() -> None:
+    hello = _make_bridge()._hello()
+    assert hello['unit'] == 'C'  # from qmc.mode
+
+def test_snapshot_advertises_unit() -> None:
+    s = _make_bridge()._snapshot()
+    assert s['unit'] == 'C'  # from qmc.mode
+
+def test_hello_unit_follows_mode() -> None:
+    bridge = _make_bridge()
+    _aw(bridge).qmc.mode = 'F'
+    assert bridge._hello()['unit'] == 'F'
+    assert bridge._snapshot()['unit'] == 'F'
