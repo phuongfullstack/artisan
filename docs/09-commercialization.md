@@ -197,6 +197,14 @@ ARTISAN_API_BRIDGE_PORT=8765 python artisan.py        # add QT_QPA_PLATFORM=offs
   `[qmc.min_delay, 30000]` ms — distinct from `config{interval_ms}`, which sets the telemetry push
   rate). Comm-channel parameters (MODBUS/S7/serial/MQTT host/port/registers) and the extra-devices
   table remain configured in Artisan's own dialogs and are out of scope for this API version.
+- The `snapshot` frame additionally carries a `properties` object — the roast metadata
+  (`title, beans, weight_in/out/unit, volume_*, density, density_roasted, moisture_greens/roasted,
+  whole_color/ground_color, color_system_idx, beansize_min/max, batch_prefix/nr/pos, roast_epoch,
+  roastertype, roastersize, ambient_temp/humidity/pressure, roasting_notes, cupping_notes`) plus a
+  read-only `energy` rollup (`btu_batch, co2_batch, co2_per_green_kg, energy_unit`). All keys map 1:1
+  to documented `aw.qmc` attributes; energy comes from `qmc.calcEnergyuse()`.
+- Clients may send `properties{action:'get'}` (re-broadcasts a snapshot) and
+  `properties{action:'set', props:{…}}` (validated attribute writes on the GUI thread, then a snapshot echo).
 
 **Security model.** The server binds to **localhost only** and is off unless the env var is set. Because
 browsers can reach localhost, the bridge mitigates **cross-site WebSocket hijacking (CSWSH)**: any
