@@ -208,6 +208,16 @@ ARTISAN_API_BRIDGE_PORT=8765 python artisan.py        # add QT_QPA_PLATFORM=offs
 - The client may request `{"cmd":"profile","action":"read","path":"…"}` to receive a read-only
   `{"type":"profileData", protocol, path, title, mode, n, timex[], bt[], et[], timeindex[8], events[]}`
   deserialized from an `.alog` file. This mutates no engine state and is used to overlay/compare past roasts.
+- Telemetry & snapshot now also carry `pid:{active,sv,output,kp,ki,kd,rampsoak}` — the live PID
+  controller state (duty `output` in %, `null` when the software PID has no output / a hardware PID
+  is in use).
+- The `pid` command additionally accepts `kp,ki,kd` (all three required to apply a tuning) and
+  `rampsoak:{values[],ramps[],soaks[]}` (≤ 8 segments; ramps/soaks in seconds), mapping to
+  `pidcontrol.setPID` and the fixed 8-slot `pidcontrol.svValues/svRamps/svSoaks` table.
+- New `alarms` command: `{action:"get"}` broadcasts `{"type":"alarms",protocol,alarms:[…]}`;
+  `{action:"set",alarms:[…]}` replaces the alarm table. Each alarm record is
+  `{enabled,guard,negguard,time,offset,source,cond,temperature,action,beep,description}` mapping to
+  the parallel `aw.qmc.alarm*` arrays; the trigger state is reset on set.
 
 **Security model.** The server binds to **localhost only** and is off unless the env var is set. Because
 browsers can reach localhost, the bridge mitigates **cross-site WebSocket hijacking (CSWSH)**: any
