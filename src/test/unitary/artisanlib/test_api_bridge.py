@@ -85,7 +85,8 @@ def _make_bridge(port: int = 0) -> APIBridge:
     qmc.roastbatchprefix = '#'
     qmc.roastbatchnr = 42
     qmc.roastbatchpos = 1
-    qmc.batchcounter = -1  # auto-batch inactive by default (matches Artisan's own default)
+    qmc.batchcounter = -1  # fixture starts inactive (Artisan's own real default is 0/active;
+                           # -1 here just gives the tests a clean, deterministic starting state)
     qmc.roastepoch = 1700000000
     qmc.roastertype = 'Test Roaster'
     qmc.roastersize = 5.0
