@@ -179,13 +179,16 @@ ARTISAN_API_BRIDGE_PORT=8765 python artisan.py        # add QT_QPA_PLATFORM=offs
 
 **Protocol** (JSON over WebSocket, `protocol: 1`):
 
-- On connect the server sends `{"type":"hello","protocol":1,"commands":[…],"milestones":[…],"interval_ms":250}`
+- On connect the server sends `{"type":"hello","protocol":1,"commands":[…],"milestones":[…],"interval_ms":250,"unit":"C"}`
   including a read-only device-configuration block:
   `"devices": { "catalog": [{"id":int,"name":str}, …], "current": {"id":int,"name":str}, "sampling_ms":int }`.
   `catalog` lists only primary, user-selectable machines (Artisan's `+`extra-channel and `-`hidden
   entries are filtered out); `id` is the Artisan device id (`qmc.devices` index + 1).
+  `unit` is the engine's **native** temperature scale (`"C"`/`"F"`, from `qmc.mode`); the client
+  converts for display and never asks the engine to switch scale (avoids mid-roast series corruption
+  and headless modal stalls).
 - The client requests `{"cmd":"snapshot"}` (and does so on every (re)connect) to receive a full
-  `{"type":"snapshot", protocol, n, state, timex[], bt[], et[], ror_bt[], ror_et[], timeindex[8], events[], phases, background_loaded}`.
+  `{"type":"snapshot", protocol, unit, n, state, timex[], bt[], et[], ror_bt[], ror_et[], timeindex[8], events[], phases, background_loaded}`.
 - It streams `{"type":"telemetry", n, state:{monitoring,recording}, t, et, bt, ror_et, ror_bt, timeindex[8], phases:{tp,dry,mai,dev}, events_count, background_loaded}` at ~4 Hz (configurable).
 - Clients send commands: `monitor{on}`, `record{on}`, `mark{milestone}`, `event{type,value,description}`,
   `slider{n,value}`, `pid{on,sv}`, `snapshot{}`, `profile{action,path}`, `config{interval_ms}`,
