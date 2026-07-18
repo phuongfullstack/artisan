@@ -205,6 +205,9 @@ ARTISAN_API_BRIDGE_PORT=8765 python artisan.py        # add QT_QPA_PLATFORM=offs
   to documented `aw.qmc` attributes; energy comes from `qmc.calcEnergyuse()`.
 - Clients may send `properties{action:'get'}` (re-broadcasts a snapshot) and
   `properties{action:'set', props:{…}}` (validated attribute writes on the GUI thread, then a snapshot echo).
+- The client may request `{"cmd":"profile","action":"read","path":"…"}` to receive a read-only
+  `{"type":"profileData", protocol, path, title, mode, n, timex[], bt[], et[], timeindex[8], events[]}`
+  deserialized from an `.alog` file. This mutates no engine state and is used to overlay/compare past roasts.
 
 **Security model.** The server binds to **localhost only** and is off unless the env var is set. Because
 browsers can reach localhost, the bridge mitigates **cross-site WebSocket hijacking (CSWSH)**: any
