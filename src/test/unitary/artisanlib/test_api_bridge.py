@@ -1775,47 +1775,108 @@ def test_analyze_registered_in_commands() -> None:
     assert 'analyze' in _make_bridge()._hello()['commands']
     assert 'analyze' in _COMMANDS
 
-def test_analyze_fit_all() -> None:
-    bridge = _make_bridge()
-    bridge._dispatch({'cmd': 'analyze', 'action': 'fit', 'type': 'all'})
-    _aw(bridge).analysisfitCurves.assert_called_once_with(-1)
-
 def test_analyze_fit_ln() -> None:
     bridge = _make_bridge()
+    _aw(bridge).qmc.timeindex = [0, 10, 20, 0, 30, 0, 40]  # CHARGE + DROP present
     bridge._dispatch({'cmd': 'analyze', 'action': 'fit', 'type': 'ln'})
     _aw(bridge).analysisfitCurves.assert_called_once_with(0)
 
 def test_analyze_fit_quadratic() -> None:
     bridge = _make_bridge()
+    _aw(bridge).qmc.timeindex = [0, 10, 20, 0, 30, 0, 40]
     bridge._dispatch({'cmd': 'analyze', 'action': 'fit', 'type': 'quadratic'})
     _aw(bridge).analysisfitCurves.assert_called_once_with(2)
 
 def test_analyze_fit_cubic() -> None:
     bridge = _make_bridge()
+    _aw(bridge).qmc.timeindex = [0, 10, 20, 0, 30, 0, 40]
     bridge._dispatch({'cmd': 'analyze', 'action': 'fit', 'type': 'cubic'})
     _aw(bridge).analysisfitCurves.assert_called_once_with(3)
 
-def test_analyze_fit_background() -> None:
+def test_analyze_fit_bkgnd() -> None:
     bridge = _make_bridge()
-    bridge._dispatch({'cmd': 'analyze', 'action': 'fit', 'type': 'background'})
+    _aw(bridge).qmc.timeindex = [0, 10, 20, 0, 30, 0, 40]
+    _aw(bridge).qmc.background = True
+    _aw(bridge).qmc.timeindexB = [0, 10, 20, 0, 30, 0, 40]
+    bridge._dispatch({'cmd': 'analyze', 'action': 'fit', 'type': 'bkgnd'})
     _aw(bridge).analysisfitCurves.assert_called_once_with(4)
 
 def test_analyze_unknown_type_is_noop() -> None:
     bridge = _make_bridge()
+    _aw(bridge).qmc.timeindex = [0, 10, 20, 0, 30, 0, 40]
     bridge._dispatch({'cmd': 'analyze', 'action': 'fit', 'type': 'unknown'})
     _aw(bridge).analysisfitCurves.assert_not_called()
 
 def test_analyze_unknown_action_is_noop() -> None:
     bridge = _make_bridge()
-    bridge._dispatch({'cmd': 'analyze', 'action': 'bogus', 'type': 'all'})
+    bridge._dispatch({'cmd': 'analyze', 'action': 'bogus', 'type': 'ln'})
     _aw(bridge).analysisfitCurves.assert_not_called()
 
 def test_analyze_missing_action_is_noop() -> None:
     bridge = _make_bridge()
-    bridge._dispatch({'cmd': 'analyze', 'type': 'all'})
+    bridge._dispatch({'cmd': 'analyze', 'type': 'ln'})
     _aw(bridge).analysisfitCurves.assert_not_called()
 
 def test_analyze_missing_type_is_noop() -> None:
     bridge = _make_bridge()
     bridge._dispatch({'cmd': 'analyze', 'action': 'fit'})
     _aw(bridge).analysisfitCurves.assert_not_called()
+
+def test_analyze_fit_no_longer_supports_all() -> None:
+    # 'all' -> exp=-1 was explicitly excluded: analysisfitCurves(-1) runs ln/cubic/quadratic
+    # sequentially and each overwrites shared background-comparison state, so the final result
+    # would silently reflect whichever fit ran last (quadratic) -- a confusing "last-fit-wins".
+    bridge = _make_bridge()
+    _aw(bridge).qmc.timeindex = [0, 10, 20, 0, 30, 0, 40]
+    bridge._dispatch({'cmd': 'analyze', 'action': 'fit', 'type': 'all'})
+    _aw(bridge).analysisfitCurves.assert_not_called()
+
+def test_analyze_fit_requires_charge() -> None:
+    b = _make_bridge()
+    _aw(b).qmc.timeindex = [-1, 0, 0, 0, 0, 0, 0]  # no CHARGE
+    b._analyze({'action': 'fit', 'type': 'ln'})
+    assert _aw(b).analysisfitCurves.call_count == 0
+
+def test_analyze_fit_requires_drop() -> None:
+    b = _make_bridge()
+    _aw(b).qmc.timeindex = [0, 10, 20, 0, 30, 0, 0]  # CHARGE present, DROP (index 6) == 0
+    b._analyze({'action': 'fit', 'type': 'cubic'})
+    assert _aw(b).analysisfitCurves.call_count == 0
+
+def test_analyze_fit_bkgnd_requires_background_data() -> None:
+    b = _make_bridge()
+    _aw(b).qmc.timeindex = [0, 10, 20, 0, 30, 0, 40]  # CHARGE + DROP present
+    _aw(b).qmc.background = False
+    b._analyze({'action': 'fit', 'type': 'bkgnd'})
+    assert _aw(b).analysisfitCurves.call_count == 0
+
+def test_analyze_fit_bkgnd_with_background_present() -> None:
+    b = _make_bridge()
+    _aw(b).qmc.timeindex = [0, 10, 20, 0, 30, 0, 40]
+    _aw(b).qmc.background = True
+    _aw(b).qmc.timeindexB = [0, 10, 20, 0, 30, 0, 40]
+    b._analyze({'action': 'fit', 'type': 'bkgnd'})
+    _aw(b).analysisfitCurves.assert_called_once_with(4)
+
+def test_analyze_fit_pushes_success_result() -> None:
+    b = _make_bridge()
+    _aw(b).qmc.timeindex = [0, 10, 20, 0, 30, 0, 40]
+    _aw(b).qmc.analysisresultsstr = 'ln fit: r2=0.99'
+    b._push_analyze_result = MagicMock()  # type: ignore[method-assign]
+    b._analyze({'action': 'fit', 'type': 'ln'})
+    b._push_analyze_result.assert_called_once_with(True, 'ln fit: r2=0.99')
+
+def test_analyze_fit_pushes_failure_result_on_missing_charge() -> None:
+    b = _make_bridge()
+    _aw(b).qmc.timeindex = [-1, 0, 0, 0, 0, 0, 0]  # no CHARGE
+    b._push_analyze_result = MagicMock()  # type: ignore[method-assign]
+    b._analyze({'action': 'fit', 'type': 'ln'})
+    b._push_analyze_result.assert_called_once_with(False, '')
+
+def test_analyze_fit_pushes_failure_result_on_missing_background() -> None:
+    b = _make_bridge()
+    _aw(b).qmc.timeindex = [0, 10, 20, 0, 30, 0, 40]
+    _aw(b).qmc.background = False
+    b._push_analyze_result = MagicMock()  # type: ignore[method-assign]
+    b._analyze({'action': 'fit', 'type': 'bkgnd'})
+    b._push_analyze_result.assert_called_once_with(False, '')

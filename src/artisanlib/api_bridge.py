@@ -757,17 +757,35 @@ class APIBridge(QObject):
         self._push_snapshot()  # echo the change back (snapshot.axes_config)
 
     def _analyze(self, payload:dict[str, Any]) -> None:
-        # curve-fit analysis: exp parameter maps fit type to analysisfitCurves() argument
-        # type 'all' -> exp=-1, 'ln' -> exp=0, 'quadratic' -> exp=2, 'cubic' -> exp=3, 'background' -> exp=4
+        # bridge-added: mirrors analysisfitCurves' own precondition checks (main.py:27500 CHARGE
+        # required, main.py:27504 DROP required, main.py:27595/27601 background data + CHARGE/DROP
+        # required for the 'bkgnd' fit) so the client gets an explicit ok=False instead of a stale
+        # or empty analysisresultsstr from a silently-skipped fit.
         if str(payload.get('action', '')) != 'fit':
             return
+        type_map = {'ln': 0, 'quadratic': 2, 'cubic': 3, 'bkgnd': 4}
         fit_type = str(payload.get('type', ''))
-        type_map = {'all': -1, 'ln': 0, 'quadratic': 2, 'cubic': 3, 'background': 4}
         exp = type_map.get(fit_type)
         if exp is None:
-            _log.warning('APIBridge: analyze fit with unknown type %r', fit_type)
+            _log.warning('APIBridge: analyze fit unknown type %r', fit_type)
+            return
+        qmc = self.aw.qmc
+        if not (qmc.timeindex[0] > -1 and qmc.timeindex[6]):
+            self._push_analyze_result(False, '')
+            return
+        if exp == 4 and not (qmc.background and qmc.timeindexB[0] > -1 and qmc.timeindexB[6]):
+            self._push_analyze_result(False, '')
             return
         self.aw.analysisfitCurves(exp)
+        self._push_analyze_result(True, str(getattr(qmc, 'analysisresultsstr', '') or ''))
+
+    def _push_analyze_result(self, ok:bool, result:str) -> None:
+        loop = self._loop
+        if loop is None:
+            return
+        frame = {'type': 'analyze_result', 'ok': ok, 'result': result}
+        with suppress(Exception):
+            asyncio.run_coroutine_threadsafe(self._broadcast(frame), loop)
 
     async def _ws_handler(self, request:'Request') -> 'web.StreamResponse':
         if not self._auth_ok(request):
