@@ -135,6 +135,7 @@ def _make_bridge(port: int = 0) -> APIBridge:
     aw.importCSV = MagicMock(return_value=True)
     aw.importJSON = MagicMock(return_value=True)
     aw.importExternal = MagicMock()
+    aw.importExternalURL = MagicMock()
     aw.rankingSpreadsheetCreate = MagicMock()
     aw.roastReport = MagicMock()
     aw.QtWebEngineSupport = True
@@ -991,6 +992,59 @@ def test_io_import_without_path_is_noop() -> None:
     b = _make_bridge()
     b._dispatch({'cmd': 'io', 'action': 'import', 'format': 'csv'})
     _aw(b).importCSV.assert_not_called()
+
+
+# --- URL imports (IKAWA URL, allowlisted RoastLog) -----------------------------------------------
+
+def test_import_url_ikawa(monkeypatch: pytest.MonkeyPatch) -> None:
+    b = _make_bridge()
+    sentinel = object()
+    fake_mod = MagicMock()
+    fake_mod.extractProfileIkawaURL = sentinel
+    monkeypatch.setattr('importlib.import_module', lambda _name: fake_mod)
+    b._dispatch({'cmd': 'io', 'action': 'importURL', 'format': 'ikawa',
+                 'url': 'https://link.ikawacoffee.com/roast/abc123'})
+    _aw(b).importExternalURL.assert_called_once()
+    args, _kwargs = _aw(b).importExternalURL.call_args
+    assert args[0] is sentinel
+
+def test_import_url_roastlog_allowed_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    b = _make_bridge()
+    sentinel = object()
+    fake_mod = MagicMock()
+    fake_mod.extractProfileRoastLog = sentinel
+    monkeypatch.setattr('importlib.import_module', lambda _name: fake_mod)
+    b._dispatch({'cmd': 'io', 'action': 'importURL', 'format': 'roastlog',
+                 'url': 'https://roastlog.com/roasts/profiles/?rid=42'})
+    _aw(b).importExternalURL.assert_called_once()
+
+def test_import_url_roastlog_rejects_wrong_host() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'io', 'action': 'importURL', 'format': 'roastlog',
+                 'url': 'https://evil.example.com/roasts/profiles/?rid=42'})
+    _aw(b).importExternalURL.assert_not_called()
+
+def test_import_url_roastlog_rejects_file_scheme() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'io', 'action': 'importURL', 'format': 'roastlog',
+                 'url': 'file:///etc/passwd'})
+    _aw(b).importExternalURL.assert_not_called()
+
+def test_import_url_ikawa_rejects_file_scheme() -> None:
+    # defense in depth: every URL-import format is scheme-restricted, not just roastlog
+    b = _make_bridge()
+    b._dispatch({'cmd': 'io', 'action': 'importURL', 'format': 'ikawa', 'url': 'file:///etc/passwd'})
+    _aw(b).importExternalURL.assert_not_called()
+
+def test_import_url_unknown_format_is_noop() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'io', 'action': 'importURL', 'format': 'bogus', 'url': 'https://x.example/1'})
+    _aw(b).importExternalURL.assert_not_called()
+
+def test_import_url_without_url_is_noop() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'io', 'action': 'importURL', 'format': 'ikawa'})
+    _aw(b).importExternalURL.assert_not_called()
 
 
 # --- native temperature unit (Plan 11) ---------------------------------------------------------

@@ -45,7 +45,7 @@ from typing import Final, Any, TYPE_CHECKING
 
 from aiohttp import web, WSMsgType
 
-from PyQt6.QtCore import QObject, QTimer, QSettings, pyqtSignal, pyqtSlot
+from PyQt6.QtCore import QObject, QTimer, QSettings, QUrl, pyqtSignal, pyqtSlot
 
 from artisanlib.util import toStringList
 
@@ -81,6 +81,23 @@ _IMPORT_READERS: Final[dict[str, tuple[str, str, str]]] = {
     'loring':     ('artisanlib.loring',     'extractProfileLoringCSV',     '*.csv'),
     'roest':      ('artisanlib.roest',      'extractProfileRoestCSV',      '*.csv'),
     'stronghold': ('artisanlib.stronghold', 'extractProfileStrongholdXLSX','*.xlsx'),
+}
+
+# URL-based third-party importers. Unlike _IMPORT_READERS (local file path), these fetch or
+# decode a client-supplied URL. RoastLog's extractor performs a real network/file fetch with NO
+# validation of its own (roastlog.py mounts a file:// adapter) — _ALLOWED_URL_HOSTS below is the
+# bridge's own mandatory allowlist, not something Artisan provides. IKAWA's URL extractor does not
+# fetch anything (it decodes a base64 payload embedded in the URL's own query string) but is still
+# scheme-restricted on principle, as a defense-in-depth measure for the whole command family.
+_IMPORT_URL_READERS: Final[dict[str, tuple[str, str]]] = {
+    'ikawa':    ('artisanlib.ikawa',    'extractProfileIkawaURL'),
+    'roastlog': ('artisanlib.roastlog', 'extractProfileRoastLog'),
+}
+
+# exact-match host allowlist per format; only enforced for formats that actually fetch a URL.
+# ikawa's extractor never leaves this list (it only ever gets host-validated at the scheme level).
+_ALLOWED_URL_HOSTS: Final[dict[str, frozenset[str]]] = {
+    'roastlog': frozenset({'roastlog.com'}),
 }
 
 
@@ -1192,6 +1209,9 @@ class APIBridge(QObject):
         if action == 'recents':
             self._push_recents()
             return
+        if action == 'importURL':
+            self._import_url(payload)
+            return
         fmt = str(payload.get('format', '')).lower()
         p = payload.get('path')
         path = p if isinstance(p, str) else ''
@@ -1233,6 +1253,36 @@ class APIBridge(QObject):
             _log.exception(e)
             ok = False
         self._push_io_result(action, fmt, ok, path)
+
+    def _import_url(self, payload:dict[str, Any]) -> None:
+        # url-based import: IKAWA (decodes the URL itself, no fetch) and RoastLog (fetches the
+        # URL — allowlisted to https://roastlog.com only; see _ALLOWED_URL_HOSTS docstring above).
+        fmt = str(payload.get('format', '')).lower()
+        raw_url = payload.get('url')
+        if not isinstance(raw_url, str) or not raw_url:
+            _log.warning('APIBridge: importURL with no url')
+            return
+        if fmt not in _IMPORT_URL_READERS:
+            _log.warning('APIBridge: unsupported importURL format %r', fmt)
+            return
+        qurl = QUrl(raw_url)
+        scheme = qurl.scheme().lower()
+        if scheme not in ('http', 'https'):
+            _log.warning('APIBridge: importURL rejects scheme %r for format %r', scheme, fmt)
+            return
+        allowed_hosts = _ALLOWED_URL_HOSTS.get(fmt)
+        if allowed_hosts is not None and qurl.host().lower() not in allowed_hosts:
+            _log.warning('APIBridge: importURL rejects host %r for format %r', qurl.host(), fmt)
+            return
+        try:
+            module, attr = _IMPORT_URL_READERS[fmt]
+            extractor = getattr(importlib.import_module(module), attr)
+            self.aw.importExternalURL(extractor, f'Import {fmt} URL', qurl)
+            ok = len(self.aw.qmc.timex) > 0
+        except Exception as e: # pylint: disable=broad-except
+            _log.exception(e)
+            ok = False
+        self._push_report_result('importURL', fmt, ok, raw_url)  # see Task A4 for _push_report_result
 
     def _report(self, payload:dict[str, Any]) -> None:
         action = str(payload.get('action', ''))
