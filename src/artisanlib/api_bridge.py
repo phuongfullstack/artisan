@@ -68,7 +68,7 @@ PROTOCOL_VERSION: Final[int] = 1
 _COMMANDS: Final[list[str]] = [
     'monitor', 'record', 'mark', 'event', 'slider', 'pid',
     'snapshot', 'profile', 'config', 'device', 'sampling', 'properties', 'alarms', 'io',
-    'events', 'batch', 'flavors', 'ping']
+    'events', 'batch', 'flavors', 'phases', 'curves', 'axes', 'ping']
 
 # third-party profile READERS reachable via aw.importExternal (module, extractor fn, file glob).
 # Artisan already ships these parsers; the bridge only routes a format string to the right one.
@@ -217,12 +217,14 @@ class APIBridge(QObject):
         }
 
     def _hello(self) -> dict[str, Any]:
-        """The handshake frame: protocol version, commands, milestones, push interval, device config, unit."""
+        """The handshake frame: protocol version, commands, milestones, push interval, device
+        config, unit, and the phases/curves/axes core-config blocks."""
         return {'type': 'hello', 'protocol': PROTOCOL_VERSION, 'commands': _COMMANDS,
                 'milestones': sorted(_MARK_MILESTONES), 'interval_ms': self._interval_ms,
                 'devices': self._devices(),
                 'event_config': self._event_config(),  # custom-event button type names (etypes[:4])
-                'unit': self.aw.qmc.mode}  # engine's native temperature unit ('C'/'F'); client converts on display
+                'unit': self.aw.qmc.mode,  # engine's native temperature unit ('C'/'F')
+                'phases_config': self._phases_config(self.aw.qmc)}
 
     def _event_config(self) -> dict[str, Any]:
         # the 4 custom-event button type names (Artisan's qmc.etypes[0..3]; etypes[4] is the '--' sentinel)
@@ -286,6 +288,44 @@ class APIBridge(QObject):
         for i, v in enumerate(clean):
             qmc.flavors[i] = v
         self._push_snapshot()  # echo the change back (snapshot.flavors)
+
+    @staticmethod
+    def _phases_config(qmc:Any) -> dict[str, Any]:
+        # roast-phase temperature thresholds (Drying/Maillard/Finishing boundaries, qmc.mode units)
+        # + the auto-adjust-from-events flag (phases.py pushbuttonflag / events2phases).
+        return {'values': [int(v) for v in qmc.phases], 'auto': bool(qmc.phasesbuttonflag)}
+
+    def _set_phases(self, payload:dict[str, Any]) -> None:
+        # mirrors phases.py updatephases(): write phases[0..3] + phasesbuttonflag, then a plain
+        # redraw (recomputeAllDeltas=False) — phase boundaries don't affect RoR delta computation.
+        if str(payload.get('action', '')) != 'set':
+            return
+        qmc = self.aw.qmc
+        changed = False
+        values = payload.get('values')
+        if values is not None:
+            if not isinstance(values, list) or len(values) != 4:
+                _log.warning('APIBridge: phases set needs exactly 4 values, got %r', values)
+                return
+            try:
+                clean = [int(round(float(v))) for v in values]
+            except (TypeError, ValueError):
+                _log.warning('APIBridge: phases set received non-numeric values: %r', values)
+                return
+            if any(a > b for a, b in zip(clean, clean[1:], strict=False)):
+                _log.warning('APIBridge: phases set values must be non-decreasing, got %r', clean)
+                return
+            for i, v in enumerate(clean):
+                qmc.phases[i] = v
+            changed = True
+        auto = payload.get('auto')
+        if isinstance(auto, bool):
+            qmc.phasesbuttonflag = auto
+            changed = True
+        if not changed:
+            return
+        qmc.redraw(recomputeAllDeltas=False)
+        self._push_snapshot()  # echo the change back (snapshot.phases_config)
 
     async def _ws_handler(self, request:'Request') -> 'web.StreamResponse':
         if not self._auth_ok(request):
@@ -529,6 +569,7 @@ class APIBridge(QObject):
             'pid': self._pid_state(self.aw),
             'event_config': self._event_config(),  # echoed here too so events{set} reflects via snapshot
             'flavors': self._flavors_block(qmc),
+            'phases_config': self._phases_config(qmc),
         }
 
     def _collect(self) -> dict[str, Any]:
@@ -717,6 +758,8 @@ class APIBridge(QObject):
                 self._set_batch(payload)
             elif cmd == 'flavors':
                 self._set_flavors(payload)
+            elif cmd == 'phases':
+                self._set_phases(payload)
         except Exception as e: # pylint: disable=broad-except
             _log.exception(e)
 

@@ -70,6 +70,8 @@ def _make_bridge(port: int = 0) -> APIBridge:
     qmc.device = 3          # index 2 -> 'NONE' in the synthetic list (id = index + 1)
     qmc.delay = 2000
     qmc.min_delay = 100
+    qmc.phases = [300, 300, 390, 450]  # Fahrenheit defaults (canvas.py phases_fahrenheit_defaults)
+    qmc.phasesbuttonflag = False
     # --- roast-properties metadata (Plan 7) ---
     qmc.title = 'Roaster Scope'
     qmc.beans = 'Ethiopia Guji'
@@ -1061,3 +1063,46 @@ def test_flavors_set_non_numeric_is_noop() -> None:
     b = _make_bridge()
     b._dispatch({'cmd': 'flavors', 'action': 'set', 'scores': ['x', 2.0, 3.0, 4.0]})
     assert list(_aw(b).qmc.flavors) == [5.0, 5.0, 5.0, 5.0]
+
+
+# --- phases config -------------------------------------------------------------------------------
+
+def test_phases_config_shape() -> None:
+    cfg = APIBridge._phases_config(_make_bridge().aw.qmc)
+    assert cfg == {'values': [300, 300, 390, 450], 'auto': False}
+
+def test_phases_set_updates_values_and_auto() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'phases', 'action': 'set', 'values': [140, 160, 195, 225], 'auto': True})
+    qmc = _aw(bridge).qmc
+    assert qmc.phases == [140, 160, 195, 225]
+    assert qmc.phasesbuttonflag is True
+    qmc.redraw.assert_called_once_with(recomputeAllDeltas=False)
+
+def test_phases_set_rejects_non_monotonic() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'phases', 'action': 'set', 'values': [200, 150, 390, 450]})
+    assert _aw(bridge).qmc.phases == [300, 300, 390, 450]  # unchanged
+    _aw(bridge).qmc.redraw.assert_not_called()
+
+def test_phases_set_partial_auto_only() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'phases', 'action': 'set', 'auto': True})
+    qmc = _aw(bridge).qmc
+    assert qmc.phases == [300, 300, 390, 450]  # values untouched
+    assert qmc.phasesbuttonflag is True
+    qmc.redraw.assert_called_once_with(recomputeAllDeltas=False)
+
+def test_phases_set_ignores_wrong_length() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'phases', 'action': 'set', 'values': [1, 2, 3]})
+    assert _aw(bridge).qmc.phases == [300, 300, 390, 450]
+    _aw(bridge).qmc.redraw.assert_not_called()
+
+def test_hello_and_snapshot_advertise_phases_config() -> None:
+    bridge = _make_bridge()
+    hello = bridge._hello()
+    assert set(hello['commands']) >= {'phases'}
+    assert hello['phases_config'] == {'values': [300, 300, 390, 450], 'auto': False}
+    s = bridge._snapshot()
+    assert s['phases_config'] == {'values': [300, 300, 390, 450], 'auto': False}
