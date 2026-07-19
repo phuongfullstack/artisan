@@ -1615,3 +1615,13 @@ def test_comm_set_noop_does_not_reinit() -> None:
     b = _make_bridge()
     b._dispatch({'cmd': 'comm', 'action': 'set', 'protocol': 'serial'})  # no fields given
     _aw(b).qmc.intChannel.cache_clear.assert_not_called()
+
+def test_comm_set_serial_timeout_preserves_float() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'comm', 'action': 'set', 'protocol': 'serial', 'timeout': 0.5})
+    assert _aw(b).ser.timeout == 0.5
+
+def test_comm_set_serial_timeout_rejects_non_finite() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'comm', 'action': 'set', 'protocol': 'serial', 'timeout': float('inf')})
+    assert _aw(b).ser.timeout == 2  # unchanged from fixture default

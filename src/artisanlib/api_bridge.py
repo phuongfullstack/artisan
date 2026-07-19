@@ -547,6 +547,20 @@ class APIBridge(QObject):
             setattr(target, field, int(round(v)))
             return True
 
+        def set_float(field:str) -> bool:
+            if field not in payload:
+                return False
+            try:
+                v = float(payload[field])
+            except (TypeError, ValueError):
+                _log.warning('APIBridge: comm set %s.%s received non-numeric value', protocol, field)
+                return False
+            if not math.isfinite(v):
+                _log.warning('APIBridge: comm set %s.%s must be finite', protocol, field)
+                return False
+            setattr(target, field, v)
+            return True
+
         changed = False
         if protocol == 'serial':
             changed |= set_str('comport')
@@ -554,7 +568,7 @@ class APIBridge(QObject):
             changed |= set_int('bytesize')
             changed |= set_str('parity')
             changed |= set_int('stopbits')
-            changed |= set_int('timeout')
+            changed |= set_float('timeout')
         elif protocol == 'modbus':
             changed |= set_int('type')
             changed |= set_str('host')
