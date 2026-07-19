@@ -297,6 +297,17 @@ ARTISAN_API_BRIDGE_PORT=8765 python artisan.py        # add QT_QPA_PLATFORM=offs
   presets:[{manufacturer,model,path}, …]}`) enumerating Artisan's shipped `.aset` machine-preset
   files. **There is no `apply` action** — the real apply path is an interactive, multi-dialog
   wizard with no headless-safe equivalent; only the list is bridged.
+- New command `analyze{action:'fit', type:'ln'|'quadratic'|'cubic'|'bkgnd'}` runs Artisan's
+  post-roast curve-fit analysis (maps to `aw.analysisfitCurves`); requires CHARGE and DROP
+  events in the loaded/live profile (refused with `ok:false` otherwise), and for `'bkgnd'`
+  additionally requires an existing background profile with its own CHARGE/DROP. **Side effect
+  (mirrors GPL exactly, not bridge-added):** a successful fit of `'ln'`/`'quadratic'`/`'cubic'`
+  REPLACES the roast's background profile with the fitted curve equation — this is Artisan's
+  own `analysisfitCurves` behavior, not something the bridge suppresses or adds. Broadcasts an
+  `analyze_result` frame (`{type, ok, result}`) where `result` is the same pretty-printed
+  RMSE/MSE/RoR-delta comparison table the desktop UI shows. `type:'bkgnd'` re-fits against the
+  already-loaded background and has no background-replacement side effect. The "fit all three"
+  aggregate mode is not bridged — call one `type` at a time.
 
 **Security model.** The server binds to **localhost only** and is off unless the env var is set. Because
 browsers can reach localhost, the bridge mitigates **cross-site WebSocket hijacking (CSWSH)**: any
