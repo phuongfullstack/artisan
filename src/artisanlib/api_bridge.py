@@ -550,6 +550,50 @@ class APIBridge(QObject):
             'scale2': one('is_scale2_connected', 'get_scale2_id', 'get_scale2_last_weight'),
         }
 
+    @staticmethod
+    def _machines_root() -> str:
+        # the real Machines directory Artisan ships (main.py populateMachineMenu ->
+        # populateListMenu('Machines', '.aset', ...)); a method (not a module constant) so tests
+        # can monkeypatch it to a temp directory instead of walking the real ~200-entry tree.
+        import os as _os
+        return _os.path.join(_os.path.dirname(_os.path.dirname(__file__)), 'includes', 'Machines')
+
+    def _machine_presets(self) -> list[dict[str, str]]:
+        # read-only: enumerate the .aset preset files Artisan ships, mirroring the menu
+        # population's os.walk (main.py:5842-5853). No 'apply' — see plan scope note: the real
+        # apply path (openMachineSettings) is an unavoidable multi-dialog wizard, not bridgeable.
+        root = self._machines_root()
+        out:list[dict[str, str]] = []
+        if not os.path.isdir(root):
+            return out
+        for manufacturer in sorted(os.listdir(root)):
+            manufacturer_dir = os.path.join(root, manufacturer)
+            if not os.path.isdir(manufacturer_dir):
+                continue
+            for fname in sorted(os.listdir(manufacturer_dir)):
+                if fname.endswith('.aset'):
+                    out.append({
+                        'manufacturer': manufacturer,
+                        'model': fname[:-len('.aset')],
+                        'path': os.path.join(manufacturer_dir, fname),
+                    })
+        return out
+
+    def _push_machines(self) -> None:
+        loop = self._loop
+        if loop is None:
+            return
+        frame = {'type': 'machines', 'presets': self._machine_presets()}
+        with suppress(Exception):
+            asyncio.run_coroutine_threadsafe(self._broadcast(frame), loop)
+
+    def _machine(self, payload:dict[str, Any]) -> None:
+        if str(payload.get('action', '')) == 'list':
+            self._push_machines()
+        else:
+            _log.warning('APIBridge: unsupported machine action %r (only "list" exists)',
+                         payload.get('action'))
+
     def _set_comm(self, payload:dict[str, Any]) -> None:
         # bridge-added safety net: Artisan's own comm-port dialog has NO mid-roast gate anywhere
         # (verified: grep -c flagon on ports.py/comm.py/wsport.py = 0) — this refusal is bridge
@@ -1155,6 +1199,8 @@ class APIBridge(QObject):
                 self._report(payload)
             elif cmd == 'comm':
                 self._set_comm(payload)
+            elif cmd == 'machine':
+                self._machine(payload)
             elif cmd == 'events':
                 self._set_event_config(payload)
             elif cmd == 'batch':

@@ -14,6 +14,7 @@ import os
 import json
 import socket
 import asyncio
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -1688,3 +1689,35 @@ def test_snapshot_and_telemetry_advertise_scale() -> None:
     bridge = _make_bridge()
     assert bridge._snapshot()['scale']['scale1']['connected'] is True
     assert bridge._collect()['scale']['scale1']['connected'] is True
+
+
+# --- machine presets (read-only list) -------------------------------------------------------
+
+def test_machine_presets_lists_aset_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    machines_dir = tmp_path / 'Machines'
+    (machines_dir / 'Aillio').mkdir(parents=True)
+    (machines_dir / 'Aillio' / 'Bullet_R1.aset').write_text('[General]\n')
+    (machines_dir / 'Behmor').mkdir(parents=True)
+    (machines_dir / 'Behmor' / '1600.aset').write_text('[General]\n')
+    bridge = _make_bridge()
+    monkeypatch.setattr(bridge, '_machines_root', lambda: str(machines_dir))
+    out = bridge._machine_presets()
+    assert {'manufacturer': 'Aillio', 'model': 'Bullet_R1', 'path': str(machines_dir / 'Aillio' / 'Bullet_R1.aset')} in out
+    assert {'manufacturer': 'Behmor', 'model': '1600', 'path': str(machines_dir / 'Behmor' / '1600.aset')} in out
+
+def test_machine_presets_empty_dir_returns_empty(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    empty_dir = tmp_path / 'Machines'
+    empty_dir.mkdir()
+    bridge = _make_bridge()
+    monkeypatch.setattr(bridge, '_machines_root', lambda: str(empty_dir))
+    assert bridge._machine_presets() == []
+
+def test_dispatch_machine_list_when_not_started_is_noop() -> None:
+    _make_bridge()._dispatch({'cmd': 'machine', 'action': 'list'})  # _loop is None -> must not raise
+
+def test_machine_list_unsupported_action_is_noop() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'machine', 'action': 'apply', 'id': 'anything'})  # 'apply' doesn't exist; must not raise
+
+def test_machine_registered_in_commands() -> None:
+    assert 'machine' in _make_bridge()._hello()['commands']
