@@ -201,8 +201,11 @@ ARTISAN_API_BRIDGE_PORT=8765 python artisan.py        # add QT_QPA_PLATFORM=offs
   reinitialization the device dialog runs; refused while sampling is active, and for non-primary or
   out-of-range ids). `sampling{interval_ms}` sets the acquisition interval (`qmc.delay`, clamped to
   `[qmc.min_delay, 30000]` ms — distinct from `config{interval_ms}`, which sets the telemetry push
-  rate). Comm-channel parameters (MODBUS/S7/serial/MQTT host/port/registers) and the extra-devices
-  table remain configured in Artisan's own dialogs and are out of scope for this API version.
+  rate). Comm-channel connection parameters (serial/MODBUS/S7/MQTT/WS) are read via `comm_config` and set
+  via `comm{action:'set'}` (see below); per-channel register/topic/node tables remain configured
+  in Artisan's own dialogs and are out of scope for this API version. Extra-device telemetry is
+  read via `extra_devices` (see below); creating/reassigning extra-device channels remains out of
+  scope.
 - The `snapshot` frame additionally carries a `properties` object — the roast metadata
   (`title, beans, weight_in/out/unit, volume_*, density, density_roasted, moisture_greens/roasted,
   whole_color/ground_color, color_system_idx, beansize_min/max, batch_prefix/nr/pos, batch_active,
@@ -252,9 +255,10 @@ ARTISAN_API_BRIDGE_PORT=8765 python artisan.py        # add QT_QPA_PLATFORM=offs
   `axes{action:"set", temp_max?, temp_min?, ror_max?, ror_min?, time_locked?, time_start_s?,
   time_end_s?}` (temp/RoR pairs must satisfy max>min and are clamped to the engine's hard
   bounds; time window must satisfy end>start). All three echo the updated block via `snapshot`.
-  Comm-channel/hardware config (Ports, extra devices, Fuji PID autotune), and the rest of
-  Artisan's Curves/Axes dialogs (equation plotter, graph style, grid/legend, interpolation)
-  remain out of scope for this API version — see the phase-2 design spec §4.
+  Fuji PID autotune (hardware-only, blocking dialog) and the rest of Artisan's Curves/Axes dialogs
+  (equation plotter, graph style, grid/legend, interpolation) remain out of scope for this API
+  version — see the phase-2 design spec §4. Comm-channel config and extra-device/scale telemetry
+  are now covered via `comm_config`/`comm{action:'set'}`/`extra_devices`/`scale` (see below).
 - `io{action:'export'}` gains format `"excel"` (via `aw.exportExcel`). `io{action:'import'}` gains
   formats `"ikawa"`/`"kaleido"`/`"loring"`/`"roest"`/`"stronghold"` (third-party CSV/XLSX readers,
   same allow-list mechanism as the existing cropster/giesen/petroncini formats).
@@ -274,6 +278,25 @@ ARTISAN_API_BRIDGE_PORT=8765 python artisan.py        # add QT_QPA_PLATFORM=offs
   dialog-free primitive in Artisan's source (the profile-picker and output-path dialogs are fused
   into the same method with no bypass) and are not bridged. Server-side graph image/PDF/SVG export
   is likewise not bridged — the client renders its own chart and can export it directly.
+- `hello`/`snapshot` carry a `comm_config` block: `{serial:{comport,baudrate,bytesize,parity,
+  stopbits,timeout}, modbus:{type,host,port,comport,baudrate}, s7:{host,port,rack,slot},
+  mqtt:{host,port,user,topic}, ws:{host,port,path,machineID}}` — **minimal common connection
+  parameters only**; per-channel register/topic/node tables are out of scope for this API
+  version. `mqtt.password` is intentionally never present in this read block (write-only).
+- New command `comm{action:'set', protocol:'serial'|'modbus'|'s7'|'mqtt'|'ws', ...fields}` sets
+  the given protocol's connection params (partial/optional per field) and reinitializes exactly
+  like a primary device change (`intChannel.cache_clear()`, `clearLCDs()`). Refused while
+  `monitor`ing is active — a bridge-added safety measure; Artisan's own comm-config dialog has
+  no such guard.
+- `hello`/`snapshot`/`telemetry` all carry `extra_devices: [{name1,name2,color1,color2,t1,t2}, …]`
+  — read-only multi-channel telemetry for any extra devices already configured in Artisan.
+  Creating/reassigning an extra-device channel is out of scope.
+- `hello`/`snapshot`/`telemetry` all carry `scale: {scale1:{connected,id,name,weight_g},
+  scale2:{...}}` — read-only weight-scale telemetry. Pairing a new physical scale is out of scope.
+- New command `machine{action:'list'}` pushes a `machines` frame (`{type:'machines',
+  presets:[{manufacturer,model,path}, …]}`) enumerating Artisan's shipped `.aset` machine-preset
+  files. **There is no `apply` action** — the real apply path is an interactive, multi-dialog
+  wizard with no headless-safe equivalent; only the list is bridged.
 
 **Security model.** The server binds to **localhost only** and is off unless the env var is set. Because
 browsers can reach localhost, the bridge mitigates **cross-site WebSocket hijacking (CSWSH)**: any
