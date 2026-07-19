@@ -255,6 +255,25 @@ ARTISAN_API_BRIDGE_PORT=8765 python artisan.py        # add QT_QPA_PLATFORM=offs
   Comm-channel/hardware config (Ports, extra devices, Fuji PID autotune), and the rest of
   Artisan's Curves/Axes dialogs (equation plotter, graph style, grid/legend, interpolation)
   remain out of scope for this API version — see the phase-2 design spec §4.
+- `io{action:'export'}` gains format `"excel"` (via `aw.exportExcel`). `io{action:'import'}` gains
+  formats `"ikawa"`/`"kaleido"`/`"loring"`/`"roest"`/`"stronghold"` (third-party CSV/XLSX readers,
+  same allow-list mechanism as the existing cropster/giesen/petroncini formats).
+- New action `io{action:'importURL', format:"ikawa"|"roastlog", url:string}` imports a profile
+  from a URL instead of a local file. `roastlog` fetches the URL server-side and is allowlisted to
+  `https://roastlog.com` only (Artisan's own RoastLog reader performs no URL validation and can
+  read local files via a mounted `file://` adapter — the bridge enforces the allowlist, not
+  Artisan). `ikawa` decodes the profile from the URL itself and performs no fetch.
+- New command `report{action:'ranking', format:'csv'|'excel', profiles:[string,...], path:string}`
+  writes a multi-profile ranking spreadsheet (maps to `aw.rankingSpreadsheetCreate`; does not touch
+  the live roast state). `report{action:'roastPdf', path:string}` renders the current single roast
+  to PDF (maps to `aw.roastReport(pdf_filename=path)`); refused if the engine has no QtWebEngine
+  support, or while `monitor`ing is active (bridge-added safety — this is a slow, blocking
+  operation; Artisan's own dialog has no such guard). Both broadcast a `report_result`
+  frame (`{type, action, format, ok, path}`) on completion, mirroring `io_result`.
+- Out of scope for this API version: Production reports and the Ranking HTML/PDF report have no
+  dialog-free primitive in Artisan's source (the profile-picker and output-path dialogs are fused
+  into the same method with no bypass) and are not bridged. Server-side graph image/PDF/SVG export
+  is likewise not bridged — the client renders its own chart and can export it directly.
 
 **Security model.** The server binds to **localhost only** and is off unless the env var is set. Because
 browsers can reach localhost, the bridge mitigates **cross-site WebSocket hijacking (CSWSH)**: any
