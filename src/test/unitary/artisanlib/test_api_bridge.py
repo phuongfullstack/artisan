@@ -163,6 +163,36 @@ def _make_bridge(port: int = 0) -> APIBridge:
     qmc.alarmstrings = []
     qmc.alarmSemaphore = MagicMock()
     qmc.alarmSemaphore.available.return_value = 1
+    # --- comm/ports config (Plan 16) ---
+    aw.ser = MagicMock()
+    aw.ser.comport = 'COM3'
+    aw.ser.baudrate = 9600
+    aw.ser.bytesize = 8
+    aw.ser.parity = 'N'
+    aw.ser.stopbits = 1
+    aw.ser.timeout = 2
+    aw.modbus = MagicMock()
+    aw.modbus.type = 0
+    aw.modbus.host = '192.168.1.50'
+    aw.modbus.port = 502
+    aw.modbus.comport = 'COM4'
+    aw.modbus.baudrate = 9600
+    aw.s7 = MagicMock()
+    aw.s7.host = '192.168.1.51'
+    aw.s7.port = 102
+    aw.s7.rack = 0
+    aw.s7.slot = 1
+    aw.mqtt = MagicMock()
+    aw.mqtt.host = 'mqtt.example.com'
+    aw.mqtt.port = 1883
+    aw.mqtt.user = 'roaster'
+    aw.mqtt.password = 'sekret'  # must NEVER appear in _comm_config()'s output
+    aw.mqtt.topic = 'roastworld/telemetry'
+    aw.ws = MagicMock()
+    aw.ws.host = '192.168.1.52'
+    aw.ws.port = 8080
+    aw.ws.path = '/ws'
+    aw.ws.machineID = 'roaster-1'
     return APIBridge(aw, port or _free_port())
 
 
@@ -1513,3 +1543,29 @@ def test_report_unknown_action_is_noop() -> None:
     b._dispatch({'cmd': 'report', 'action': 'bogus'})
     _aw(b).rankingSpreadsheetCreate.assert_not_called()
     _aw(b).roastReport.assert_not_called()
+
+
+# --- comm/ports config (read block) -------------------------------------------------------------
+
+def test_comm_config_shape() -> None:
+    cfg = _make_bridge()._comm_config()
+    assert cfg == {
+        'serial': {'comport': 'COM3', 'baudrate': 9600, 'bytesize': 8, 'parity': 'N',
+                   'stopbits': 1, 'timeout': 2},
+        'modbus': {'type': 0, 'host': '192.168.1.50', 'port': 502, 'comport': 'COM4', 'baudrate': 9600},
+        's7': {'host': '192.168.1.51', 'port': 102, 'rack': 0, 'slot': 1},
+        'mqtt': {'host': 'mqtt.example.com', 'port': 1883, 'user': 'roaster',
+                'topic': 'roastworld/telemetry'},  # NOTE: no 'password' key
+        'ws': {'host': '192.168.1.52', 'port': 8080, 'path': '/ws', 'machineID': 'roaster-1'},
+    }
+
+def test_comm_config_never_echoes_mqtt_password() -> None:
+    cfg = _make_bridge()._comm_config()
+    assert 'password' not in cfg['mqtt']
+
+def test_hello_and_snapshot_advertise_comm_config() -> None:
+    bridge = _make_bridge()
+    hello = bridge._hello()
+    assert hello['comm_config']['serial']['comport'] == 'COM3'
+    s = bridge._snapshot()
+    assert 'password' not in s['comm_config']['mqtt']

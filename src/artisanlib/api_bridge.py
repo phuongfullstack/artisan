@@ -255,7 +255,8 @@ class APIBridge(QObject):
                 'unit': self.aw.qmc.mode,  # engine's native temperature unit ('C'/'F')
                 'phases_config': self._phases_config(self.aw.qmc),
                 'curves_config': self._curves_config(self.aw.qmc),
-                'axes_config': self._axes_config(self.aw.qmc)}
+                'axes_config': self._axes_config(self.aw.qmc),
+                'comm_config': self._comm_config()}
 
     def _event_config(self) -> dict[str, Any]:
         # the 4 custom-event button type names (Artisan's qmc.etypes[0..3]; etypes[4] is the '--' sentinel)
@@ -477,6 +478,35 @@ class APIBridge(QObject):
             'ror_max': int(qmc.zlimit), 'ror_min': int(qmc.zlimit_min),
             'time_locked': bool(qmc.locktimex),
             'time_start_s': float(qmc.locktimex_start), 'time_end_s': float(qmc.locktimex_end),
+        }
+
+    def _comm_config(self) -> dict[str, Any]:
+        # minimal common connection parameters per comm protocol (ports.py comportDlg /
+        # main.py setcommport() — per-channel register/topic/node tables are explicitly out of
+        # scope, see plan scope note). mqtt.password is write-only: never echoed here.
+        aw = self.aw
+        return {
+            'serial': {
+                'comport': str(aw.ser.comport), 'baudrate': int(aw.ser.baudrate),
+                'bytesize': int(aw.ser.bytesize), 'parity': str(aw.ser.parity),
+                'stopbits': aw.ser.stopbits, 'timeout': aw.ser.timeout,
+            },
+            'modbus': {
+                'type': int(aw.modbus.type), 'host': str(aw.modbus.host), 'port': int(aw.modbus.port),
+                'comport': str(aw.modbus.comport), 'baudrate': int(aw.modbus.baudrate),
+            },
+            's7': {
+                'host': str(aw.s7.host), 'port': int(aw.s7.port),
+                'rack': int(aw.s7.rack), 'slot': int(aw.s7.slot),
+            },
+            'mqtt': {
+                'host': str(aw.mqtt.host), 'port': int(aw.mqtt.port),
+                'user': str(aw.mqtt.user), 'topic': str(aw.mqtt.topic),
+            },
+            'ws': {
+                'host': str(aw.ws.host), 'port': int(aw.ws.port),
+                'path': str(aw.ws.path), 'machineID': str(aw.ws.machineID),
+            },
         }
 
     def _set_axes(self, payload:dict[str, Any]) -> None:
@@ -798,6 +828,7 @@ class APIBridge(QObject):
             'phases_config': self._phases_config(qmc),
             'curves_config': self._curves_config(qmc),
             'axes_config': self._axes_config(qmc),
+            'comm_config': self._comm_config(),
         }
 
     def _collect(self) -> dict[str, Any]:
