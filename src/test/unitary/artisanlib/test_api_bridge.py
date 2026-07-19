@@ -1644,6 +1644,33 @@ def test_comm_set_serial_timeout_rejects_non_finite() -> None:
     b._dispatch({'cmd': 'comm', 'action': 'set', 'protocol': 'serial', 'timeout': float('inf')})
     assert _aw(b).ser.timeout == 2  # unchanged from fixture default
 
+def test_comm_set_broadcasts_snapshot_on_change() -> None:
+    """A successful comm set must echo the change back (regression: was missing)."""
+    b = _make_bridge()
+    # Mock _push_snapshot to verify it's called exactly once
+    b._push_snapshot = MagicMock()
+    b._dispatch({'cmd': 'comm', 'action': 'set', 'protocol': 'serial',
+                 'comport': 'COM7', 'baudrate': 115200})
+    assert (_aw(b).ser.comport, _aw(b).ser.baudrate) == ('COM7', 115200)
+    b._push_snapshot.assert_called_once()
+
+def test_comm_set_noop_does_not_broadcast_snapshot() -> None:
+    """No recognized fields -> changed stays False -> no snapshot push."""
+    b = _make_bridge()
+    b._push_snapshot = MagicMock()
+    b._dispatch({'cmd': 'comm', 'action': 'set', 'protocol': 'serial'})  # no fields given
+    _aw(b).qmc.intChannel.cache_clear.assert_not_called()
+    b._push_snapshot.assert_not_called()
+
+def test_comm_set_refused_while_monitoring_does_not_broadcast_snapshot() -> None:
+    """Bridge policy refusal (qmc.flagon) must not push a snapshot either."""
+    b = _make_bridge()
+    _aw(b).qmc.flagon = True
+    b._push_snapshot = MagicMock()
+    b._dispatch({'cmd': 'comm', 'action': 'set', 'protocol': 'serial', 'comport': 'COM9'})
+    assert _aw(b).ser.comport == 'COM3'  # unchanged
+    b._push_snapshot.assert_not_called()
+
 
 # --- extra-device telemetry (read-only) ----------------------------------------------------------
 

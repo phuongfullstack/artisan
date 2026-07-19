@@ -680,6 +680,7 @@ class APIBridge(QObject):
             return
         qmc.intChannel.cache_clear()
         qmc.clearLCDs()
+        self._push_snapshot()  # echo the change back (snapshot.comm_config)
 
     def _set_axes(self, payload:dict[str, Any]) -> None:
         if str(payload.get('action', '')) != 'set':
