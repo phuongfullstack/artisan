@@ -238,6 +238,23 @@ ARTISAN_API_BRIDGE_PORT=8765 python artisan.py        # add QT_QPA_PLATFORM=offs
   runs Artisan's own file handler and replies with `{"type":"io_result",action,format,ok,path}`.
   `{"cmd":"io","action":"recents"}` returns `{"type":"recents","files":[{"path","name"}]}` sourced from
   Artisan's `recentFileList`. `.alog` save/open reuse the existing `profile{action,path}` command.
+- `hello`/`snapshot` carry three additional read-only core-config blocks:
+  `"phases_config": {"values":[int,int,int,int], "auto":bool}` (roast-phase temperature
+  thresholds + auto-adjust-from-events flag); `"curves_config": {"et_filter":int,
+  "bt_filter":int, "et_span":int, "bt_span":int, "optimal_smoothing":bool, "show_et":bool,
+  "show_bt":bool, "swap_et_bt":bool}` (RoR smoothing/delta-span/visibility/ET-BT swap);
+  `"axes_config": {"temp_max":int, "temp_min":int, "ror_max":int, "ror_min":int,
+  "time_locked":bool, "time_start_s":float, "time_end_s":float}` (graph axis window).
+- New commands: `phases{action:"set", values?:[int,int,int,int], auto?:bool}` (values must be
+  non-decreasing); `curves{action:"set", et_filter?, bt_filter?, et_span?, bt_span?,
+  optimal_smoothing?, show_et?, show_bt?, swap_et_bt?}` (all fields optional/partial;
+  `et_filter`/`bt_filter` clamped to `[1,81]`, `et_span`/`bt_span` to `[0,30]`);
+  `axes{action:"set", temp_max?, temp_min?, ror_max?, ror_min?, time_locked?, time_start_s?,
+  time_end_s?}` (temp/RoR pairs must satisfy max>min and are clamped to the engine's hard
+  bounds; time window must satisfy end>start). All three echo the updated block via `snapshot`.
+  Comm-channel/hardware config (Ports, extra devices, Fuji PID autotune), and the rest of
+  Artisan's Curves/Axes dialogs (equation plotter, graph style, grid/legend, interpolation)
+  remain out of scope for this API version — see the phase-2 design spec §4.
 
 **Security model.** The server binds to **localhost only** and is off unless the env var is set. Because
 browsers can reach localhost, the bridge mitigates **cross-site WebSocket hijacking (CSWSH)**: any
