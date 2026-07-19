@@ -224,7 +224,8 @@ class APIBridge(QObject):
                 'devices': self._devices(),
                 'event_config': self._event_config(),  # custom-event button type names (etypes[:4])
                 'unit': self.aw.qmc.mode,  # engine's native temperature unit ('C'/'F')
-                'phases_config': self._phases_config(self.aw.qmc)}
+                'phases_config': self._phases_config(self.aw.qmc),
+                'curves_config': self._curves_config(self.aw.qmc)}
 
     def _event_config(self) -> dict[str, Any]:
         # the 4 custom-event button type names (Artisan's qmc.etypes[0..3]; etypes[4] is the '--' sentinel)
@@ -331,6 +332,84 @@ class APIBridge(QObject):
             return
         qmc.redraw(recomputeAllDeltas=False)
         self._push_snapshot()  # echo the change back (snapshot.phases_config)
+
+    @staticmethod
+    def _curves_config(qmc:Any) -> dict[str, Any]:
+        # RoR smoothing filter + delta span + optimal-smoothing + curve-visibility + ET<->BT swap
+        # (curves.py CurvesDlg, "Rate of Rise" + "Input Filter" groups only — see plan scope note).
+        # et_filter/bt_filter are the raw qmc values (odd ints); the UI shows (raw-1)/2 — that
+        # conversion is a pure renderer-side helper (curves-utils.ts), the bridge stays engine-native.
+        return {
+            'et_filter': int(qmc.deltaETfilter), 'bt_filter': int(qmc.deltaBTfilter),
+            'et_span': int(qmc.deltaETspan), 'bt_span': int(qmc.deltaBTspan),
+            'optimal_smoothing': bool(qmc.optimalSmoothing),
+            'show_et': bool(qmc.DeltaETflag), 'show_bt': bool(qmc.DeltaBTflag),
+            'swap_et_bt': bool(qmc.swapETBT),
+        }
+
+    def _set_curves(self, payload:dict[str, Any]) -> None:
+        # NOTE on redraw flags (verified per-field in curves.py): changeDeltaETfilter/BTfilter
+        # (2410-2443) and changeDeltaETspan/BTspan (2333-2344) call plain
+        # redraw_keep_view(recomputeAllDeltas=True) — no re-smooth/axis flags. Only
+        # changeOptimalSmoothingFlag (2446-2448) adds re_smooth_foreground/background=True, and
+        # only changeDeltaET/BT (2323-2329, 2362-2368, the show/hide toggle) forces the axis renew.
+        # swapETBT (2488-2489) sets no redraw at all. changed_recompute alone (filter/span) still
+        # needs *a* redraw (recomputeAllDeltas=True) even though it sets no extra flags.
+        if str(payload.get('action', '')) != 'set':
+            return
+        qmc = self.aw.qmc
+        changed_recompute = False
+        changed_span = False
+        changed_optimal = False
+        changed_visibility = False
+        if 'et_filter' in payload:
+            try:
+                qmc.deltaETfilter = max(1, min(81, int(payload['et_filter'])))
+                changed_recompute = True
+            except (TypeError, ValueError):
+                _log.warning('APIBridge: curves set received non-numeric et_filter: %r', payload['et_filter'])
+        if 'bt_filter' in payload:
+            try:
+                qmc.deltaBTfilter = max(1, min(81, int(payload['bt_filter'])))
+                changed_recompute = True
+            except (TypeError, ValueError):
+                _log.warning('APIBridge: curves set received non-numeric bt_filter: %r', payload['bt_filter'])
+        if 'et_span' in payload:
+            try:
+                qmc.deltaETspan = max(0, min(30, int(payload['et_span'])))
+                changed_recompute = True
+                changed_span = True
+            except (TypeError, ValueError):
+                _log.warning('APIBridge: curves set received non-numeric et_span: %r', payload['et_span'])
+        if 'bt_span' in payload:
+            try:
+                qmc.deltaBTspan = max(0, min(30, int(payload['bt_span'])))
+                changed_recompute = True
+                changed_span = True
+            except (TypeError, ValueError):
+                _log.warning('APIBridge: curves set received non-numeric bt_span: %r', payload['bt_span'])
+        if isinstance(payload.get('optimal_smoothing'), bool):
+            qmc.optimalSmoothing = payload['optimal_smoothing']
+            changed_recompute = True
+            changed_optimal = True
+        if isinstance(payload.get('show_et'), bool):
+            qmc.DeltaETflag = payload['show_et']
+            changed_recompute = True
+            changed_visibility = True
+        if isinstance(payload.get('show_bt'), bool):
+            qmc.DeltaBTflag = payload['show_bt']
+            changed_recompute = True
+            changed_visibility = True
+        if isinstance(payload.get('swap_et_bt'), bool):
+            qmc.swapETBT = payload['swap_et_bt']  # curves.py changeSwapETBT: no redraw needed
+        if changed_span:
+            qmc.updateDeltaSamples()  # recompute deltaETsamples/deltaBTsamples from the new span
+        if changed_recompute:
+            qmc.redraw_keep_view(recomputeAllDeltas=True,
+                                  re_smooth_foreground=changed_optimal,
+                                  re_smooth_background=changed_optimal,
+                                  forceRenewAxis=changed_visibility)
+        self._push_snapshot()  # echo the change back (snapshot.curves_config)
 
     async def _ws_handler(self, request:'Request') -> 'web.StreamResponse':
         if not self._auth_ok(request):
@@ -575,6 +654,7 @@ class APIBridge(QObject):
             'event_config': self._event_config(),  # echoed here too so events{set} reflects via snapshot
             'flavors': self._flavors_block(qmc),
             'phases_config': self._phases_config(qmc),
+            'curves_config': self._curves_config(qmc),
         }
 
     def _collect(self) -> dict[str, Any]:
@@ -765,6 +845,8 @@ class APIBridge(QObject):
                 self._set_flavors(payload)
             elif cmd == 'phases':
                 self._set_phases(payload)
+            elif cmd == 'curves':
+                self._set_curves(payload)
         except Exception as e: # pylint: disable=broad-except
             _log.exception(e)
 

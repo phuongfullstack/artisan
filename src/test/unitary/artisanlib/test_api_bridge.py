@@ -72,6 +72,14 @@ def _make_bridge(port: int = 0) -> APIBridge:
     qmc.min_delay = 100
     qmc.phases = [300, 300, 390, 450]  # Fahrenheit defaults (canvas.py phases_fahrenheit_defaults)
     qmc.phasesbuttonflag = False
+    qmc.deltaETfilter = 7   # UI shows round((7-1)/2) = 3
+    qmc.deltaBTfilter = 7
+    qmc.deltaETspan = 20
+    qmc.deltaBTspan = 20
+    qmc.optimalSmoothing = False
+    qmc.DeltaETflag = True
+    qmc.DeltaBTflag = True
+    qmc.swapETBT = False
     # --- roast-properties metadata (Plan 7) ---
     qmc.title = 'Roaster Scope'
     qmc.beans = 'Ethiopia Guji'
@@ -1112,3 +1120,69 @@ def test_phases_set_rejects_infinity() -> None:
     bridge._dispatch({'cmd': 'phases', 'action': 'set', 'values': [float('inf'), 2, 3, 4]})
     assert _aw(bridge).qmc.phases == [300, 300, 390, 450]  # unchanged from fixture default
     _aw(bridge).qmc.redraw.assert_not_called()
+
+
+# --- curves config -------------------------------------------------------------------------------
+
+def test_curves_config_shape() -> None:
+    cfg = APIBridge._curves_config(_make_bridge().aw.qmc)
+    assert cfg == {
+        'et_filter': 7, 'bt_filter': 7, 'et_span': 20, 'bt_span': 20,
+        'optimal_smoothing': False, 'show_et': True, 'show_bt': True, 'swap_et_bt': False,
+    }
+
+def test_curves_set_updates_filters_and_spans() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'curves', 'action': 'set', 'et_filter': 11, 'bt_span': 15})
+    qmc = _aw(bridge).qmc
+    assert qmc.deltaETfilter == 11
+    assert qmc.deltaBTspan == 15
+    qmc.updateDeltaSamples.assert_called_once()
+    qmc.redraw_keep_view.assert_called_once_with(
+        recomputeAllDeltas=True, re_smooth_foreground=False, re_smooth_background=False,
+        forceRenewAxis=False)
+
+def test_curves_set_clamps_filter_and_span() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'curves', 'action': 'set', 'et_filter': 999, 'et_span': -5})
+    qmc = _aw(bridge).qmc
+    assert qmc.deltaETfilter == 81
+    assert qmc.deltaETspan == 0
+
+def test_curves_set_optimal_smoothing_resmooths() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'curves', 'action': 'set', 'optimal_smoothing': True})
+    qmc = _aw(bridge).qmc
+    assert qmc.optimalSmoothing is True
+    qmc.redraw_keep_view.assert_called_once_with(
+        recomputeAllDeltas=True, re_smooth_foreground=True, re_smooth_background=True,
+        forceRenewAxis=False)
+
+def test_curves_set_show_flags_force_axis_renew() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'curves', 'action': 'set', 'show_bt': False})
+    qmc = _aw(bridge).qmc
+    assert qmc.DeltaBTflag is False
+    qmc.redraw_keep_view.assert_called_once_with(
+        recomputeAllDeltas=True, re_smooth_foreground=False, re_smooth_background=False,
+        forceRenewAxis=True)
+
+def test_curves_set_swap_et_bt_no_redraw() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'curves', 'action': 'set', 'swap_et_bt': True})
+    qmc = _aw(bridge).qmc
+    assert qmc.swapETBT is True
+    qmc.redraw_keep_view.assert_not_called()  # matches curves.py changeSwapETBT: no redraw
+
+def test_curves_set_ignores_non_numeric_filter() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'curves', 'action': 'set', 'et_filter': 'fast'})
+    assert _aw(bridge).qmc.deltaETfilter == 7  # unchanged
+
+def test_hello_and_snapshot_advertise_curves_config() -> None:
+    bridge = _make_bridge()
+    hello = bridge._hello()
+    assert set(hello['commands']) >= {'curves'}
+    assert hello['curves_config']['swap_et_bt'] is False
+    s = bridge._snapshot()
+    assert s['curves_config']['et_filter'] == 7
