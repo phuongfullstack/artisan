@@ -24,7 +24,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PyQt6.QtCore import QObject
 from PyQt6.QtWidgets import QApplication
 
-from artisanlib.api_bridge import APIBridge, _COMMANDS, _MARK_MILESTONES
+from artisanlib.api_bridge import APIBridge, _COMMANDS, _MARK_MILESTONES, _IMPORT_READERS
 
 
 @pytest.fixture(scope='module', autouse=True)
@@ -961,6 +961,22 @@ def test_io_import_external_reader(monkeypatch: pytest.MonkeyPatch) -> None:
     assert args[0] is sentinel                       # the real Giesen extractor
     assert kwargs.get('filename') == 'C:/r/g.csv'    # filename bypasses the Qt dialog
     _aw(b).qmc.reset.assert_not_called()             # importExternal resets itself; bridge must not
+
+def test_import_readers_has_new_formats() -> None:
+    for fmt in ('ikawa', 'kaleido', 'loring', 'roest', 'stronghold'):
+        assert fmt in _IMPORT_READERS
+
+def test_io_import_ikawa_reader(monkeypatch: pytest.MonkeyPatch) -> None:
+    b = _make_bridge()
+    sentinel = object()
+    fake_mod = MagicMock()
+    fake_mod.extractProfileIkawaCSV = sentinel
+    monkeypatch.setattr('importlib.import_module', lambda _name: fake_mod)
+    b._dispatch({'cmd': 'io', 'action': 'import', 'format': 'ikawa', 'path': 'C:/r/i.csv'})
+    _aw(b).importExternal.assert_called_once()
+    args, kwargs = _aw(b).importExternal.call_args
+    assert args[0] is sentinel
+    assert kwargs.get('filename') == 'C:/r/i.csv'
 
 def test_io_import_unknown_format_is_noop() -> None:
     b = _make_bridge()

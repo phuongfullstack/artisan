@@ -76,6 +76,11 @@ _IMPORT_READERS: Final[dict[str, tuple[str, str, str]]] = {
     'cropster':   ('artisanlib.cropster',   'extractProfileCropsterXLS',   '*.xls'),
     'giesen':     ('artisanlib.giesen',     'extractProfileGiesenCSV',     '*.csv'),
     'petroncini': ('artisanlib.petroncini', 'extractProfilePetronciniCSV', '*.csv'),
+    'ikawa':      ('artisanlib.ikawa',      'extractProfileIkawaCSV',      '*.csv'),
+    'kaleido':    ('artisanlib.kaleido',    'extractProfileKaleidoCSV',    '*.csv'),
+    'loring':     ('artisanlib.loring',     'extractProfileLoringCSV',     '*.csv'),
+    'roest':      ('artisanlib.roest',      'extractProfileRoestCSV',      '*.csv'),
+    'stronghold': ('artisanlib.stronghold', 'extractProfileStrongholdXLSX','*.xlsx'),
 }
 
 
