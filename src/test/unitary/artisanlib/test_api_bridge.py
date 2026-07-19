@@ -1106,3 +1106,9 @@ def test_hello_and_snapshot_advertise_phases_config() -> None:
     assert hello['phases_config'] == {'values': [300, 300, 390, 450], 'auto': False}
     s = bridge._snapshot()
     assert s['phases_config'] == {'values': [300, 300, 390, 450], 'auto': False}
+
+def test_phases_set_rejects_infinity() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'phases', 'action': 'set', 'values': [float('inf'), 2, 3, 4]})
+    assert _aw(bridge).qmc.phases == [300, 300, 390, 450]  # unchanged from fixture default
+    _aw(bridge).qmc.redraw.assert_not_called()

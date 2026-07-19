@@ -308,10 +308,15 @@ class APIBridge(QObject):
                 _log.warning('APIBridge: phases set needs exactly 4 values, got %r', values)
                 return
             try:
-                clean = [int(round(float(v))) for v in values]
+                clean = [float(v) for v in values]
             except (TypeError, ValueError):
                 _log.warning('APIBridge: phases set received non-numeric values: %r', values)
                 return
+            # reject non-finite values (Infinity, NaN) before rounding
+            if any(not math.isfinite(v) for v in clean):
+                _log.warning('APIBridge: phases set values must be finite numbers')
+                return
+            clean = [int(round(v)) for v in clean]
             if any(a > b for a, b in zip(clean, clean[1:], strict=False)):
                 _log.warning('APIBridge: phases set values must be non-decreasing, got %r', clean)
                 return
