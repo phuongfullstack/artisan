@@ -362,46 +362,71 @@ class APIBridge(QObject):
         changed_span = False
         changed_optimal = False
         changed_visibility = False
+        changed = False  # aggregate: true if any qmc field was successfully written
         if 'et_filter' in payload:
             try:
-                qmc.deltaETfilter = max(1, min(81, int(payload['et_filter'])))
-                changed_recompute = True
+                v = float(payload['et_filter'])
+                if not math.isfinite(v):
+                    _log.warning('APIBridge: curves set et_filter must be finite, got %r', payload['et_filter'])
+                else:
+                    qmc.deltaETfilter = max(1, min(81, int(round(v))))
+                    changed_recompute = True
+                    changed = True
             except (TypeError, ValueError):
                 _log.warning('APIBridge: curves set received non-numeric et_filter: %r', payload['et_filter'])
         if 'bt_filter' in payload:
             try:
-                qmc.deltaBTfilter = max(1, min(81, int(payload['bt_filter'])))
-                changed_recompute = True
+                v = float(payload['bt_filter'])
+                if not math.isfinite(v):
+                    _log.warning('APIBridge: curves set bt_filter must be finite, got %r', payload['bt_filter'])
+                else:
+                    qmc.deltaBTfilter = max(1, min(81, int(round(v))))
+                    changed_recompute = True
+                    changed = True
             except (TypeError, ValueError):
                 _log.warning('APIBridge: curves set received non-numeric bt_filter: %r', payload['bt_filter'])
         if 'et_span' in payload:
             try:
-                qmc.deltaETspan = max(0, min(30, int(payload['et_span'])))
-                changed_recompute = True
-                changed_span = True
+                v = float(payload['et_span'])
+                if not math.isfinite(v):
+                    _log.warning('APIBridge: curves set et_span must be finite, got %r', payload['et_span'])
+                else:
+                    qmc.deltaETspan = max(0, min(30, int(round(v))))
+                    changed_recompute = True
+                    changed_span = True
+                    changed = True
             except (TypeError, ValueError):
                 _log.warning('APIBridge: curves set received non-numeric et_span: %r', payload['et_span'])
         if 'bt_span' in payload:
             try:
-                qmc.deltaBTspan = max(0, min(30, int(payload['bt_span'])))
-                changed_recompute = True
-                changed_span = True
+                v = float(payload['bt_span'])
+                if not math.isfinite(v):
+                    _log.warning('APIBridge: curves set bt_span must be finite, got %r', payload['bt_span'])
+                else:
+                    qmc.deltaBTspan = max(0, min(30, int(round(v))))
+                    changed_recompute = True
+                    changed_span = True
+                    changed = True
             except (TypeError, ValueError):
                 _log.warning('APIBridge: curves set received non-numeric bt_span: %r', payload['bt_span'])
         if isinstance(payload.get('optimal_smoothing'), bool):
             qmc.optimalSmoothing = payload['optimal_smoothing']
             changed_recompute = True
             changed_optimal = True
+            changed = True
         if isinstance(payload.get('show_et'), bool):
             qmc.DeltaETflag = payload['show_et']
             changed_recompute = True
             changed_visibility = True
+            changed = True
         if isinstance(payload.get('show_bt'), bool):
             qmc.DeltaBTflag = payload['show_bt']
             changed_recompute = True
             changed_visibility = True
+            changed = True
         if isinstance(payload.get('swap_et_bt'), bool):
             qmc.swapETBT = payload['swap_et_bt']  # curves.py changeSwapETBT: no redraw needed
+            changed = True
         if changed_span:
             qmc.updateDeltaSamples()  # recompute deltaETsamples/deltaBTsamples from the new span
         if changed_recompute:
@@ -409,7 +434,8 @@ class APIBridge(QObject):
                                   re_smooth_foreground=changed_optimal,
                                   re_smooth_background=changed_optimal,
                                   forceRenewAxis=changed_visibility)
-        self._push_snapshot()  # echo the change back (snapshot.curves_config)
+        if changed:
+            self._push_snapshot()  # echo the change back (snapshot.curves_config)
 
     async def _ws_handler(self, request:'Request') -> 'web.StreamResponse':
         if not self._auth_ok(request):

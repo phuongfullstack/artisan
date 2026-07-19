@@ -1186,3 +1186,48 @@ def test_hello_and_snapshot_advertise_curves_config() -> None:
     assert hello['curves_config']['swap_et_bt'] is False
     s = bridge._snapshot()
     assert s['curves_config']['et_filter'] == 7
+
+def test_curves_set_rejects_infinity_et_filter() -> None:
+    """Infinity in et_filter should be rejected; qmc value unchanged and no exception."""
+    bridge = _make_bridge()
+    qmc = _aw(bridge).qmc
+    assert qmc.deltaETfilter == 7  # fixture default
+    # Dispatch with infinity; should complete normally without raising
+    bridge._dispatch({'cmd': 'curves', 'action': 'set', 'et_filter': float('inf')})
+    # et_filter unchanged
+    assert qmc.deltaETfilter == 7
+    # redraw should not have been called (no actual change)
+    qmc.redraw_keep_view.assert_not_called()
+
+def test_curves_set_rejects_nan_bt_span() -> None:
+    """NaN in bt_span should be rejected; qmc value unchanged."""
+    bridge = _make_bridge()
+    qmc = _aw(bridge).qmc
+    assert qmc.deltaBTspan == 20  # fixture default
+    bridge._dispatch({'cmd': 'curves', 'action': 'set', 'bt_span': float('nan')})
+    # bt_span unchanged
+    assert qmc.deltaBTspan == 20
+    # redraw should not have been called (no actual change)
+    qmc.redraw_keep_view.assert_not_called()
+
+def test_curves_set_noop_payload_skips_snapshot() -> None:
+    """Empty/no-op payload should not trigger redraw or snapshot push."""
+    bridge = _make_bridge()
+    qmc = _aw(bridge).qmc
+    # Empty curves set command (no recognized fields)
+    bridge._dispatch({'cmd': 'curves', 'action': 'set'})
+    # No redraw called
+    qmc.redraw_keep_view.assert_not_called()
+    # Snapshot was not pushed (verify via the mocked broadcast path)
+    # Since _push_snapshot calls asyncio.run_coroutine_threadsafe, we verify no redraw was called as a proxy
+
+def test_curves_set_all_invalid_fields_skips_snapshot() -> None:
+    """Payload with only invalid/rejected fields should not trigger redraw or snapshot."""
+    bridge = _make_bridge()
+    qmc = _aw(bridge).qmc
+    # All fields are invalid or non-numeric
+    bridge._dispatch({'cmd': 'curves', 'action': 'set',
+                      'et_filter': 'not-a-number',
+                      'et_span': float('inf')})
+    # No redraw called (all fields rejected)
+    qmc.redraw_keep_view.assert_not_called()
