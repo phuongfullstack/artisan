@@ -68,7 +68,7 @@ PROTOCOL_VERSION: Final[int] = 1
 _COMMANDS: Final[list[str]] = [
     'monitor', 'record', 'mark', 'event', 'slider', 'pid',
     'snapshot', 'profile', 'config', 'device', 'sampling', 'properties', 'alarms', 'io',
-    'events', 'batch', 'flavors', 'phases', 'curves', 'axes', 'report', 'ping']
+    'events', 'batch', 'flavors', 'phases', 'curves', 'axes', 'report', 'comm', 'machine', 'ping']
 
 # third-party profile READERS reachable via aw.importExternal (module, extractor fn, file glob).
 # Artisan already ships these parsers; the bridge only routes a format string to the right one.
@@ -508,6 +508,79 @@ class APIBridge(QObject):
                 'path': str(aw.ws.path), 'machineID': str(aw.ws.machineID),
             },
         }
+
+    def _set_comm(self, payload:dict[str, Any]) -> None:
+        # bridge-added safety net: Artisan's own comm-port dialog has NO mid-roast gate anywhere
+        # (verified: grep -c flagon on ports.py/comm.py/wsport.py = 0) — this refusal is bridge
+        # policy, not mirrored GPL behavior. Mirrors main.py setcommport()'s per-protocol field
+        # writes + its universal follow-up (qmc.intChannel.cache_clear(); qmc.clearLCDs()).
+        if str(payload.get('action', '')) != 'set':
+            return
+        qmc = self.aw.qmc
+        if bool(getattr(qmc, 'flagon', False)):
+            _log.warning('APIBridge: refusing comm config change while monitoring is active')
+            return
+        protocol = str(payload.get('protocol', ''))
+        target = {'serial': self.aw.ser, 'modbus': self.aw.modbus, 's7': self.aw.s7,
+                   'mqtt': self.aw.mqtt, 'ws': self.aw.ws}.get(protocol)
+        if target is None:
+            _log.warning('APIBridge: comm set unknown protocol %r', protocol)
+            return
+
+        def set_str(field:str) -> bool:
+            if field not in payload:
+                return False
+            setattr(target, field, str(payload[field]))
+            return True
+
+        def set_int(field:str) -> bool:
+            if field not in payload:
+                return False
+            try:
+                v = float(payload[field])
+            except (TypeError, ValueError):
+                _log.warning('APIBridge: comm set %s.%s received non-numeric value', protocol, field)
+                return False
+            if not math.isfinite(v):
+                _log.warning('APIBridge: comm set %s.%s must be finite', protocol, field)
+                return False
+            setattr(target, field, int(round(v)))
+            return True
+
+        changed = False
+        if protocol == 'serial':
+            changed |= set_str('comport')
+            changed |= set_int('baudrate')
+            changed |= set_int('bytesize')
+            changed |= set_str('parity')
+            changed |= set_int('stopbits')
+            changed |= set_int('timeout')
+        elif protocol == 'modbus':
+            changed |= set_int('type')
+            changed |= set_str('host')
+            changed |= set_int('port')
+            changed |= set_str('comport')
+            changed |= set_int('baudrate')
+        elif protocol == 's7':
+            changed |= set_str('host')
+            changed |= set_int('port')
+            changed |= set_int('rack')
+            changed |= set_int('slot')
+        elif protocol == 'mqtt':
+            changed |= set_str('host')
+            changed |= set_int('port')
+            changed |= set_str('user')
+            changed |= set_str('password')  # write-only; never read back, see _comm_config
+            changed |= set_str('topic')
+        elif protocol == 'ws':
+            changed |= set_str('host')
+            changed |= set_int('port')
+            changed |= set_str('path')
+            changed |= set_str('machineID')
+        if not changed:
+            return
+        qmc.intChannel.cache_clear()
+        qmc.clearLCDs()
 
     def _set_axes(self, payload:dict[str, Any]) -> None:
         if str(payload.get('action', '')) != 'set':
@@ -1021,6 +1094,8 @@ class APIBridge(QObject):
                 self._io(payload)
             elif cmd == 'report':
                 self._report(payload)
+            elif cmd == 'comm':
+                self._set_comm(payload)
             elif cmd == 'events':
                 self._set_event_config(payload)
             elif cmd == 'batch':

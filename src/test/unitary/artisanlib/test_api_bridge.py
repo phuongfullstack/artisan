@@ -1569,3 +1569,49 @@ def test_hello_and_snapshot_advertise_comm_config() -> None:
     assert hello['comm_config']['serial']['comport'] == 'COM3'
     s = bridge._snapshot()
     assert 'password' not in s['comm_config']['mqtt']
+
+
+# --- comm/ports config (setter) ------------------------------------------------------------------
+
+def test_comm_set_serial() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'comm', 'action': 'set', 'protocol': 'serial',
+                 'comport': 'COM7', 'baudrate': 115200})
+    qmc = _aw(b)
+    assert (_aw(b).ser.comport, _aw(b).ser.baudrate) == ('COM7', 115200)
+    qmc.qmc.intChannel.cache_clear.assert_called_once()
+    qmc.qmc.clearLCDs.assert_called_once()
+
+def test_comm_set_modbus_partial() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'comm', 'action': 'set', 'protocol': 'modbus', 'host': '10.0.0.5'})
+    assert _aw(b).modbus.host == '10.0.0.5'
+    assert _aw(b).modbus.port == 502  # untouched
+
+def test_comm_set_mqtt_password_write_only() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'comm', 'action': 'set', 'protocol': 'mqtt', 'password': 'newsekret'})
+    assert _aw(b).mqtt.password == 'newsekret'
+    assert 'password' not in b._comm_config()['mqtt']  # still never echoed back
+
+def test_comm_set_rejects_unknown_protocol() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'comm', 'action': 'set', 'protocol': 'bogus', 'host': 'x'})
+    _aw(b).qmc.intChannel.cache_clear.assert_not_called()
+
+def test_comm_set_rejects_non_finite_port() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'comm', 'action': 'set', 'protocol': 's7', 'port': float('inf')})
+    assert _aw(b).s7.port == 102  # unchanged
+
+def test_comm_set_refused_while_monitoring() -> None:
+    b = _make_bridge()
+    _aw(b).qmc.flagon = True
+    b._dispatch({'cmd': 'comm', 'action': 'set', 'protocol': 'serial', 'comport': 'COM9'})
+    assert _aw(b).ser.comport == 'COM3'  # unchanged
+    _aw(b).qmc.intChannel.cache_clear.assert_not_called()
+
+def test_comm_set_noop_does_not_reinit() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'comm', 'action': 'set', 'protocol': 'serial'})  # no fields given
+    _aw(b).qmc.intChannel.cache_clear.assert_not_called()
