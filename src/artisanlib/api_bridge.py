@@ -225,7 +225,8 @@ class APIBridge(QObject):
                 'event_config': self._event_config(),  # custom-event button type names (etypes[:4])
                 'unit': self.aw.qmc.mode,  # engine's native temperature unit ('C'/'F')
                 'phases_config': self._phases_config(self.aw.qmc),
-                'curves_config': self._curves_config(self.aw.qmc)}
+                'curves_config': self._curves_config(self.aw.qmc),
+                'axes_config': self._axes_config(self.aw.qmc)}
 
     def _event_config(self) -> dict[str, Any]:
         # the 4 custom-event button type names (Artisan's qmc.etypes[0..3]; etypes[4] is the '--' sentinel)
@@ -309,15 +310,15 @@ class APIBridge(QObject):
                 _log.warning('APIBridge: phases set needs exactly 4 values, got %r', values)
                 return
             try:
-                clean = [float(v) for v in values]
+                clean_float = [float(v) for v in values]
             except (TypeError, ValueError):
                 _log.warning('APIBridge: phases set received non-numeric values: %r', values)
                 return
             # reject non-finite values (Infinity, NaN) before rounding
-            if any(not math.isfinite(v) for v in clean):
+            if any(not math.isfinite(v) for v in clean_float):
                 _log.warning('APIBridge: phases set values must be finite numbers')
                 return
-            clean = [int(round(v)) for v in clean]
+            clean = [int(round(v)) for v in clean_float]
             if any(a > b for a, b in zip(clean, clean[1:], strict=False)):
                 _log.warning('APIBridge: phases set values must be non-decreasing, got %r', clean)
                 return
@@ -436,6 +437,92 @@ class APIBridge(QObject):
                                   forceRenewAxis=changed_visibility)
         if changed:
             self._push_snapshot()  # echo the change back (snapshot.curves_config)
+
+    @staticmethod
+    def _axes_config(qmc:Any) -> dict[str, Any]:
+        # graph axis window (axis.py WindowsDlg, temp/RoR limits + time-axis lock only — see plan
+        # scope note). locktimex=True means the time axis stays fixed at locktimex_start/end instead
+        # of being recomputed from the profile on load/redraw.
+        return {
+            'temp_max': int(qmc.ylimit), 'temp_min': int(qmc.ylimit_min),
+            'ror_max': int(qmc.zlimit), 'ror_min': int(qmc.zlimit_min),
+            'time_locked': bool(qmc.locktimex),
+            'time_start_s': float(qmc.locktimex_start), 'time_end_s': float(qmc.locktimex_end),
+        }
+
+    def _set_axes(self, payload:dict[str, Any]) -> None:
+        if str(payload.get('action', '')) != 'set':
+            return
+        qmc = self.aw.qmc
+        changed = False
+        temp_max, temp_min = payload.get('temp_max'), payload.get('temp_min')
+        if temp_max is not None and temp_min is not None:
+            try:
+                temp_max_f = float(temp_max)
+                temp_min_f = float(temp_min)
+            except (TypeError, ValueError):
+                _log.warning('APIBridge: axes set received non-numeric temp_max/temp_min')
+            else:
+                if not math.isfinite(temp_max_f) or not math.isfinite(temp_min_f):
+                    _log.warning('APIBridge: axes set temp_max/temp_min must be finite, got %r/%r',
+                                 temp_max, temp_min)
+                else:
+                    temp_max_i = int(round(temp_max_f))
+                    temp_min_i = int(round(temp_min_f))
+                    if temp_max_i > temp_min_i:
+                        lo, hi = int(qmc.ylimit_min_max), int(qmc.ylimit_max)
+                        qmc.ylimit = max(lo, min(hi, temp_max_i))
+                        qmc.ylimit_min = max(lo, min(hi, temp_min_i))
+                        changed = True
+                    else:
+                        _log.warning('APIBridge: axes set needs temp_max > temp_min, got %r/%r',
+                                     temp_max_i, temp_min_i)
+        ror_max, ror_min = payload.get('ror_max'), payload.get('ror_min')
+        if ror_max is not None and ror_min is not None:
+            try:
+                ror_max_f = float(ror_max)
+                ror_min_f = float(ror_min)
+            except (TypeError, ValueError):
+                _log.warning('APIBridge: axes set received non-numeric ror_max/ror_min')
+            else:
+                if not math.isfinite(ror_max_f) or not math.isfinite(ror_min_f):
+                    _log.warning('APIBridge: axes set ror_max/ror_min must be finite, got %r/%r',
+                                 ror_max, ror_min)
+                else:
+                    ror_max_i = int(round(ror_max_f))
+                    ror_min_i = int(round(ror_min_f))
+                    if ror_max_i > ror_min_i:
+                        lo, hi = int(qmc.zlimit_min_max), int(qmc.zlimit_max)
+                        qmc.zlimit = max(lo, min(hi, ror_max_i))
+                        qmc.zlimit_min = max(lo, min(hi, ror_min_i))
+                        changed = True
+                    else:
+                        _log.warning('APIBridge: axes set needs ror_max > ror_min, got %r/%r',
+                                     ror_max_i, ror_min_i)
+        if isinstance(payload.get('time_locked'), bool):
+            qmc.locktimex = payload['time_locked']
+            changed = True
+        start, end = payload.get('time_start_s'), payload.get('time_end_s')
+        if start is not None and end is not None:
+            try:
+                start_f = float(start)
+                end_f = float(end)
+            except (TypeError, ValueError):
+                _log.warning('APIBridge: axes set received non-numeric time_start_s/time_end_s')
+            else:
+                if not math.isfinite(start_f) or not math.isfinite(end_f):
+                    _log.warning('APIBridge: axes set time_start_s/time_end_s must be finite, got %r/%r',
+                                 start, end)
+                elif end_f > start_f:
+                    qmc.locktimex_start, qmc.locktimex_end = start_f, end_f
+                    changed = True
+                else:
+                    _log.warning('APIBridge: axes set needs time_end_s > time_start_s, got %r/%r',
+                                 start_f, end_f)
+        if not changed:
+            return
+        qmc.redraw(recomputeAllDeltas=False)
+        self._push_snapshot()  # echo the change back (snapshot.axes_config)
 
     async def _ws_handler(self, request:'Request') -> 'web.StreamResponse':
         if not self._auth_ok(request):
@@ -681,6 +768,7 @@ class APIBridge(QObject):
             'flavors': self._flavors_block(qmc),
             'phases_config': self._phases_config(qmc),
             'curves_config': self._curves_config(qmc),
+            'axes_config': self._axes_config(qmc),
         }
 
     def _collect(self) -> dict[str, Any]:
@@ -873,6 +961,8 @@ class APIBridge(QObject):
                 self._set_phases(payload)
             elif cmd == 'curves':
                 self._set_curves(payload)
+            elif cmd == 'axes':
+                self._set_axes(payload)
         except Exception as e: # pylint: disable=broad-except
             _log.exception(e)
 

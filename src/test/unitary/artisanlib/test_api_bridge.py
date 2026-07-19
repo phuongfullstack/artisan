@@ -80,6 +80,17 @@ def _make_bridge(port: int = 0) -> APIBridge:
     qmc.DeltaETflag = True
     qmc.DeltaBTflag = True
     qmc.swapETBT = False
+    qmc.ylimit = 250
+    qmc.ylimit_min = 0
+    qmc.ylimit_min_max = -9999
+    qmc.ylimit_max = 9999
+    qmc.zlimit = 25
+    qmc.zlimit_min = 0
+    qmc.zlimit_min_max = -500
+    qmc.zlimit_max = 500
+    qmc.locktimex = False
+    qmc.locktimex_start = 0.0
+    qmc.locktimex_end = 600.0
     # --- roast-properties metadata (Plan 7) ---
     qmc.title = 'Roaster Scope'
     qmc.beans = 'Ethiopia Guji'
@@ -1253,3 +1264,81 @@ def test_curves_set_swap_et_bt_only_pushes_snapshot() -> None:
     qmc.redraw_keep_view.assert_not_called()
     # But snapshot SHOULD be called once (swap_et_bt sets changed=True aggregate flag)
     bridge._push_snapshot.assert_called_once()
+
+
+# --- axes config -------------------------------------------------------------------------------
+
+def test_axes_config_shape() -> None:
+    cfg = APIBridge._axes_config(_make_bridge().aw.qmc)
+    assert cfg == {
+        'temp_max': 250, 'temp_min': 0, 'ror_max': 25, 'ror_min': 0,
+        'time_locked': False, 'time_start_s': 0.0, 'time_end_s': 600.0,
+    }
+
+def test_axes_set_updates_temp_and_ror_limits() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'axes', 'action': 'set',
+                       'temp_max': 260, 'temp_min': 20, 'ror_max': 30, 'ror_min': -5})
+    qmc = _aw(bridge).qmc
+    assert (qmc.ylimit, qmc.ylimit_min) == (260, 20)
+    assert (qmc.zlimit, qmc.zlimit_min) == (30, -5)
+    qmc.redraw.assert_called_once_with(recomputeAllDeltas=False)
+
+def test_axes_set_rejects_inverted_temp_limits() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'axes', 'action': 'set', 'temp_max': 10, 'temp_min': 20})
+    qmc = _aw(bridge).qmc
+    assert (qmc.ylimit, qmc.ylimit_min) == (250, 0)  # unchanged
+
+def test_axes_set_clamps_to_hard_bounds() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'axes', 'action': 'set', 'temp_max': 99999, 'temp_min': -99999})
+    qmc = _aw(bridge).qmc
+    assert (qmc.ylimit, qmc.ylimit_min) == (9999, -9999)
+
+def test_axes_set_updates_time_lock() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'axes', 'action': 'set',
+                       'time_locked': True, 'time_start_s': 30.0, 'time_end_s': 900.0})
+    qmc = _aw(bridge).qmc
+    assert qmc.locktimex is True
+    assert (qmc.locktimex_start, qmc.locktimex_end) == (30.0, 900.0)
+    qmc.redraw.assert_called_once_with(recomputeAllDeltas=False)
+
+def test_axes_set_rejects_inverted_time_window() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'axes', 'action': 'set', 'time_start_s': 900.0, 'time_end_s': 30.0})
+    qmc = _aw(bridge).qmc
+    assert (qmc.locktimex_start, qmc.locktimex_end) == (0.0, 600.0)  # unchanged
+
+def test_hello_and_snapshot_advertise_axes_config() -> None:
+    bridge = _make_bridge()
+    hello = bridge._hello()
+    assert set(hello['commands']) >= {'axes'}
+    assert hello['axes_config']['temp_max'] == 250
+    s = bridge._snapshot()
+    assert s['axes_config']['time_locked'] is False
+
+def test_axes_set_rejects_infinity_temp_max() -> None:
+    """Infinity in temp_max should be rejected; qmc ylimit unchanged and no exception."""
+    bridge = _make_bridge()
+    qmc = _aw(bridge).qmc
+    assert qmc.ylimit == 250  # fixture default
+    # Dispatch with infinity; should complete normally without raising
+    bridge._dispatch({'cmd': 'axes', 'action': 'set', 'temp_max': float('inf'), 'temp_min': 0})
+    # ylimit unchanged
+    assert qmc.ylimit == 250
+    # redraw should not have been called (no actual change)
+    qmc.redraw.assert_not_called()
+
+def test_axes_set_rejects_infinity_time_window() -> None:
+    """Infinity in time_start_s should be rejected; qmc locktimex times unchanged."""
+    bridge = _make_bridge()
+    qmc = _aw(bridge).qmc
+    assert (qmc.locktimex_start, qmc.locktimex_end) == (0.0, 600.0)  # fixture defaults
+    # Dispatch with infinity; should complete normally without raising
+    bridge._dispatch({'cmd': 'axes', 'action': 'set', 'time_start_s': float('inf'), 'time_end_s': 900.0})
+    # locktimex times unchanged
+    assert (qmc.locktimex_start, qmc.locktimex_end) == (0.0, 600.0)
+    # redraw should not have been called (no actual change)
+    qmc.redraw.assert_not_called()
