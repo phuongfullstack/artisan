@@ -68,7 +68,7 @@ PROTOCOL_VERSION: Final[int] = 1
 _COMMANDS: Final[list[str]] = [
     'monitor', 'record', 'mark', 'event', 'slider', 'pid',
     'snapshot', 'profile', 'config', 'device', 'sampling', 'properties', 'alarms', 'io',
-    'events', 'batch', 'flavors', 'phases', 'curves', 'axes', 'ping']
+    'events', 'batch', 'flavors', 'phases', 'curves', 'axes', 'report', 'ping']
 
 # third-party profile READERS reachable via aw.importExternal (module, extractor fn, file glob).
 # Artisan already ships these parsers; the bridge only routes a format string to the right one.
@@ -883,6 +883,14 @@ class APIBridge(QObject):
         with suppress(Exception):
             asyncio.run_coroutine_threadsafe(self._broadcast(frame), loop)
 
+    def _push_report_result(self, action:str, fmt:str, ok:bool, path:str) -> None:
+        loop = self._loop
+        if loop is None:
+            return
+        frame = {'type': 'report_result', 'action': action, 'format': fmt, 'ok': ok, 'path': path}
+        with suppress(Exception):
+            asyncio.run_coroutine_threadsafe(self._broadcast(frame), loop)
+
     def _push_alarms(self) -> None:
         loop = self._loop
         if loop is None:
@@ -956,6 +964,8 @@ class APIBridge(QObject):
                 self._alarms_cmd(payload)
             elif cmd == 'io':
                 self._io(payload)
+            elif cmd == 'report':
+                self._report(payload)
             elif cmd == 'events':
                 self._set_event_config(payload)
             elif cmd == 'batch':
@@ -1223,6 +1233,52 @@ class APIBridge(QObject):
             _log.exception(e)
             ok = False
         self._push_io_result(action, fmt, ok, path)
+
+    def _report(self, payload:dict[str, Any]) -> None:
+        action = str(payload.get('action', ''))
+        if action == 'ranking':
+            fmt = str(payload.get('format', '')).lower()
+            profiles = payload.get('profiles')
+            p = payload.get('path')
+            path = p if isinstance(p, str) else ''
+            if fmt not in ('csv', 'excel'):
+                _log.warning('APIBridge: report ranking unsupported format %r', fmt)
+                return
+            if not path or not isinstance(profiles, list) or not profiles or \
+                    not all(isinstance(x, str) for x in profiles):
+                _log.warning('APIBridge: report ranking needs a non-empty profiles list + path')
+                return
+            ok = False
+            try:
+                self.aw.rankingSpreadsheetCreate(path, profiles, fmt)
+                ok = True
+            except Exception as e: # pylint: disable=broad-except
+                _log.exception(e)
+            self._push_report_result('ranking', fmt, ok, path)
+        elif action == 'roastPdf':
+            p = payload.get('path')
+            path = p if isinstance(p, str) else ''
+            if not path:
+                _log.warning('APIBridge: report roastPdf with no path')
+                return
+            if not bool(getattr(self.aw, 'QtWebEngineSupport', False)):
+                _log.warning('APIBridge: report roastPdf unavailable (no QtWebEngine support)')
+                return
+            if bool(getattr(self.aw.qmc, 'flagon', False)):
+                # bridge-added safety net: Artisan's own roastReport has no mid-roast guard, but
+                # this is a slow, GUI-thread-blocking operation (QWebEngineView + processEvents
+                # pump) this bridge chooses not to run during an active roast.
+                _log.warning('APIBridge: refusing roastPdf report while monitoring is active')
+                return
+            ok = False
+            try:
+                self.aw.roastReport(pdf_filename=path)
+                ok = os.path.exists(path)  # roastReport returns None; infer success from the file
+            except Exception as e: # pylint: disable=broad-except
+                _log.exception(e)
+            self._push_report_result('roastPdf', 'pdf', ok, path)
+        else:
+            _log.warning('APIBridge: unknown report action %r', action)
 
     def _alarms_cmd(self, payload:dict[str, Any]) -> None:
         action = str(payload.get('action', 'get'))

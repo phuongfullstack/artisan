@@ -135,6 +135,9 @@ def _make_bridge(port: int = 0) -> APIBridge:
     aw.importCSV = MagicMock(return_value=True)
     aw.importJSON = MagicMock(return_value=True)
     aw.importExternal = MagicMock()
+    aw.rankingSpreadsheetCreate = MagicMock()
+    aw.roastReport = MagicMock()
+    aw.QtWebEngineSupport = True
     qmc.reset = MagicMock(return_value=True)
     # PID state (aw.pidcontrol is a MagicMock; give it concrete, serializable values)
     aw.pidcontrol.pidActive = False
@@ -1364,3 +1367,69 @@ def test_axes_set_rejects_infinity_time_window() -> None:
     assert (qmc.locktimex_start, qmc.locktimex_end) == (0.0, 600.0)
     # redraw should not have been called (no actual change)
     qmc.redraw.assert_not_called()
+
+
+# --- report generation --------------------------------------------------------------------------
+
+def test_report_registered_in_commands() -> None:
+    assert 'report' in _make_bridge()._hello()['commands']
+    assert 'report' in _COMMANDS
+
+def test_report_ranking_csv() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'report', 'action': 'ranking', 'format': 'csv',
+                 'profiles': ['C:/r/a.alog', 'C:/r/b.alog'], 'path': 'C:/r/rank.csv'})
+    _aw(b).rankingSpreadsheetCreate.assert_called_once_with(
+        'C:/r/rank.csv', ['C:/r/a.alog', 'C:/r/b.alog'], 'csv')
+
+def test_report_ranking_excel() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'report', 'action': 'ranking', 'format': 'excel',
+                 'profiles': ['C:/r/a.alog'], 'path': 'C:/r/rank.xlsx'})
+    _aw(b).rankingSpreadsheetCreate.assert_called_once_with('C:/r/rank.xlsx', ['C:/r/a.alog'], 'excel')
+
+def test_report_ranking_rejects_empty_profiles() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'report', 'action': 'ranking', 'format': 'csv',
+                 'profiles': [], 'path': 'C:/r/rank.csv'})
+    _aw(b).rankingSpreadsheetCreate.assert_not_called()
+
+def test_report_ranking_rejects_non_string_profiles() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'report', 'action': 'ranking', 'format': 'csv',
+                 'profiles': ['C:/r/a.alog', 42], 'path': 'C:/r/rank.csv'})
+    _aw(b).rankingSpreadsheetCreate.assert_not_called()
+
+def test_report_ranking_rejects_unknown_format() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'report', 'action': 'ranking', 'format': 'pdf',
+                 'profiles': ['C:/r/a.alog'], 'path': 'C:/r/rank.pdf'})
+    _aw(b).rankingSpreadsheetCreate.assert_not_called()
+
+def test_report_roast_pdf() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'report', 'action': 'roastPdf', 'path': 'C:/r/roast.pdf'})
+    _aw(b).roastReport.assert_called_once_with(pdf_filename='C:/r/roast.pdf')
+
+def test_report_roast_pdf_refused_without_webengine() -> None:
+    b = _make_bridge()
+    _aw(b).QtWebEngineSupport = False
+    b._dispatch({'cmd': 'report', 'action': 'roastPdf', 'path': 'C:/r/roast.pdf'})
+    _aw(b).roastReport.assert_not_called()
+
+def test_report_roast_pdf_refused_while_monitoring() -> None:
+    b = _make_bridge()
+    _aw(b).qmc.flagon = True
+    b._dispatch({'cmd': 'report', 'action': 'roastPdf', 'path': 'C:/r/roast.pdf'})
+    _aw(b).roastReport.assert_not_called()
+
+def test_report_roast_pdf_without_path_is_noop() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'report', 'action': 'roastPdf'})
+    _aw(b).roastReport.assert_not_called()
+
+def test_report_unknown_action_is_noop() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'report', 'action': 'bogus'})
+    _aw(b).rankingSpreadsheetCreate.assert_not_called()
+    _aw(b).roastReport.assert_not_called()
