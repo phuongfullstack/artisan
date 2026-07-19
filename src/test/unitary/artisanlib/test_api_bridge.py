@@ -201,6 +201,15 @@ def _make_bridge(port: int = 0) -> APIBridge:
     qmc.extradevicecolor2 = ['#000000', '#0000ff']
     qmc.extratemp1 = [[60.0, 61.0, 62.0], [10.0]]
     qmc.extratemp2 = [[], [5.0, 5.5]]
+    # --- weight-scale telemetry (Plan 16 A4) ---
+    aw.scale_manager = MagicMock()
+    aw.scale_manager.is_scale1_connected = MagicMock(return_value=True)
+    aw.scale_manager.get_scale1_id = MagicMock(return_value='AA:BB:CC:DD:EE:FF')
+    aw.scale_manager.get_scale1_last_weight = MagicMock(return_value=850)
+    aw.scale_manager.is_scale2_connected = MagicMock(return_value=False)
+    aw.scale_manager.get_scale2_id = MagicMock(return_value=None)
+    aw.scale_manager.get_scale2_last_weight = MagicMock(return_value=None)
+    aw.get_custom_scale_name = MagicMock(return_value='Kitchen Scale')
     return APIBridge(aw, port or _free_port())
 
 
@@ -1661,3 +1670,21 @@ def test_snapshot_and_telemetry_advertise_extra_devices() -> None:
     bridge = _make_bridge()
     assert len(bridge._snapshot()['extra_devices']) == 2
     assert len(bridge._collect()['extra_devices']) == 2
+
+
+# --- scale telemetry (read-only) -----------------------------------------------------------------
+
+def test_scale_state_shape() -> None:
+    out = APIBridge._scale_state(_make_bridge().aw)
+    assert out == {
+        'scale1': {'connected': True, 'id': 'AA:BB:CC:DD:EE:FF', 'name': 'Kitchen Scale', 'weight_g': 850},
+        'scale2': {'connected': False, 'id': None, 'name': None, 'weight_g': None},
+    }
+
+def test_hello_advertises_scale() -> None:
+    assert _make_bridge()._hello()['scale']['scale1']['weight_g'] == 850
+
+def test_snapshot_and_telemetry_advertise_scale() -> None:
+    bridge = _make_bridge()
+    assert bridge._snapshot()['scale']['scale1']['connected'] is True
+    assert bridge._collect()['scale']['scale1']['connected'] is True

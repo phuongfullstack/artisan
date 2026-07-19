@@ -257,7 +257,8 @@ class APIBridge(QObject):
                 'curves_config': self._curves_config(self.aw.qmc),
                 'axes_config': self._axes_config(self.aw.qmc),
                 'comm_config': self._comm_config(),
-                'extra_devices': self._extra_devices(self.aw.qmc)}
+                'extra_devices': self._extra_devices(self.aw.qmc),
+                'scale': self._scale_state(self.aw)}
 
     def _event_config(self) -> dict[str, Any]:
         # the 4 custom-event button type names (Artisan's qmc.etypes[0..3]; etypes[4] is the '--' sentinel)
@@ -529,6 +530,25 @@ class APIBridge(QObject):
                 't2': last(qmc.extratemp2[i]) if i < len(qmc.extratemp2) else None,
             })
         return out
+
+    @staticmethod
+    def _scale_state(aw:Any) -> dict[str, Any]:
+        # read-only weight-scale telemetry (scale.py ScaleManager's already-public getters).
+        # Pairing a physical scale (BLE scan/connect) is out of scope (see plan scope note).
+        mgr = aw.scale_manager
+
+        def one(connected_fn:str, id_fn:str, weight_fn:str) -> dict[str, Any]:
+            scale_id = getattr(mgr, id_fn)()
+            return {
+                'connected': bool(getattr(mgr, connected_fn)()),
+                'id': scale_id,
+                'name': aw.get_custom_scale_name(scale_id) if scale_id else None,
+                'weight_g': getattr(mgr, weight_fn)(),
+            }
+        return {
+            'scale1': one('is_scale1_connected', 'get_scale1_id', 'get_scale1_last_weight'),
+            'scale2': one('is_scale2_connected', 'get_scale2_id', 'get_scale2_last_weight'),
+        }
 
     def _set_comm(self, payload:dict[str, Any]) -> None:
         # bridge-added safety net: Artisan's own comm-port dialog has NO mid-roast gate anywhere
@@ -938,6 +958,7 @@ class APIBridge(QObject):
             'axes_config': self._axes_config(qmc),
             'comm_config': self._comm_config(),
             'extra_devices': self._extra_devices(qmc),
+            'scale': self._scale_state(self.aw),
         }
 
     def _collect(self) -> dict[str, Any]:
@@ -957,6 +978,7 @@ class APIBridge(QObject):
             'background_loaded': getattr(qmc, 'backgroundprofile', None) is not None,
             'pid': self._pid_state(self.aw),
             'extra_devices': self._extra_devices(qmc),
+            'scale': self._scale_state(self.aw),
         }
 
     def _push_telemetry(self) -> None:
