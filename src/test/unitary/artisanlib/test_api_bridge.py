@@ -131,6 +131,7 @@ def _make_bridge(port: int = 0) -> APIBridge:
     aw.deleteBackground = MagicMock()
     aw.exportCSV = MagicMock(return_value=True)
     aw.exportJSON = MagicMock(return_value=True)
+    aw.exportExcel = MagicMock(return_value=True)
     aw.importCSV = MagicMock(return_value=True)
     aw.importJSON = MagicMock(return_value=True)
     aw.importExternal = MagicMock()
@@ -919,6 +920,11 @@ def test_io_export_json() -> None:
     b = _make_bridge()
     b._dispatch({'cmd': 'io', 'action': 'export', 'format': 'json', 'path': 'C:/r/a.json'})
     _aw(b).exportJSON.assert_called_once_with('C:/r/a.json')
+
+def test_io_export_excel() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'io', 'action': 'export', 'format': 'excel', 'path': 'C:/r/a.xlsx'})
+    _aw(b).exportExcel.assert_called_once_with('C:/r/a.xlsx')
 
 def test_io_export_unknown_format_is_noop() -> None:
     b = _make_bridge()

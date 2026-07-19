@@ -1190,6 +1190,8 @@ class APIBridge(QObject):
                     ok = bool(self.aw.exportCSV(path))
                 elif fmt == 'json':
                     ok = bool(self.aw.exportJSON(path))
+                elif fmt == 'excel':
+                    ok = bool(self.aw.exportExcel(path))
                 else:
                     _log.warning('APIBridge: unsupported export format %r', fmt)
                     return
