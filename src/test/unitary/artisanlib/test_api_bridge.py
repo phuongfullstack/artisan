@@ -1214,20 +1214,42 @@ def test_curves_set_noop_payload_skips_snapshot() -> None:
     """Empty/no-op payload should not trigger redraw or snapshot push."""
     bridge = _make_bridge()
     qmc = _aw(bridge).qmc
+    # Mock _push_snapshot to verify it's not called
+    bridge._push_snapshot = MagicMock()
     # Empty curves set command (no recognized fields)
     bridge._dispatch({'cmd': 'curves', 'action': 'set'})
     # No redraw called
     qmc.redraw_keep_view.assert_not_called()
-    # Snapshot was not pushed (verify via the mocked broadcast path)
-    # Since _push_snapshot calls asyncio.run_coroutine_threadsafe, we verify no redraw was called as a proxy
+    # Snapshot was not pushed (no fields were valid/changed)
+    bridge._push_snapshot.assert_not_called()
 
 def test_curves_set_all_invalid_fields_skips_snapshot() -> None:
     """Payload with only invalid/rejected fields should not trigger redraw or snapshot."""
     bridge = _make_bridge()
     qmc = _aw(bridge).qmc
+    # Mock _push_snapshot to verify it's not called
+    bridge._push_snapshot = MagicMock()
     # All fields are invalid or non-numeric
     bridge._dispatch({'cmd': 'curves', 'action': 'set',
                       'et_filter': 'not-a-number',
                       'et_span': float('inf')})
     # No redraw called (all fields rejected)
     qmc.redraw_keep_view.assert_not_called()
+    # Snapshot was not pushed (all fields were invalid/rejected)
+    bridge._push_snapshot.assert_not_called()
+
+def test_curves_set_swap_et_bt_only_pushes_snapshot() -> None:
+    """Setting swap_et_bt ONLY should push snapshot but not redraw (changed aggregate gate)."""
+    bridge = _make_bridge()
+    qmc = _aw(bridge).qmc
+    # Mock _push_snapshot to verify it's called exactly once
+    bridge._push_snapshot = MagicMock()
+    # Set swap_et_bt only (no other curve config fields)
+    assert qmc.swapETBT is False  # verify starting state
+    bridge._dispatch({'cmd': 'curves', 'action': 'set', 'swap_et_bt': True})
+    # Verify swap was applied
+    assert qmc.swapETBT is True
+    # Redraw should not be called (swap_et_bt doesn't set any redraw flags)
+    qmc.redraw_keep_view.assert_not_called()
+    # But snapshot SHOULD be called once (swap_et_bt sets changed=True aggregate flag)
+    bridge._push_snapshot.assert_called_once()
