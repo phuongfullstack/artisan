@@ -100,6 +100,13 @@ _ALLOWED_URL_HOSTS: Final[dict[str, frozenset[str]]] = {
     'roastlog': frozenset({'roastlog.com'}),
 }
 
+# per-format scheme allowlist. Only formats with stricter-than-default requirements have an entry.
+# roastlog must be https-only (prevents MITM redirect-to-file:// attacks). Formats absent from this
+# dict fall back to the default ('http', 'https').
+_ALLOWED_URL_SCHEMES: Final[dict[str, frozenset[str]]] = {
+    'roastlog': frozenset({'https'}),
+}
+
 
 class APIBridge(QObject):
     """Exposes Artisan telemetry and control over a local WebSocket. Lives on the GUI thread."""
@@ -1267,7 +1274,9 @@ class APIBridge(QObject):
             return
         qurl = QUrl(raw_url)
         scheme = qurl.scheme().lower()
-        if scheme not in ('http', 'https'):
+        # check scheme: use format-specific allowlist if present, otherwise default to http/https
+        allowed_schemes = _ALLOWED_URL_SCHEMES.get(fmt, frozenset({'http', 'https'}))
+        if scheme not in allowed_schemes:
             _log.warning('APIBridge: importURL rejects scheme %r for format %r', scheme, fmt)
             return
         allowed_hosts = _ALLOWED_URL_HOSTS.get(fmt)

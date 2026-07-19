@@ -1046,6 +1046,32 @@ def test_import_url_without_url_is_noop() -> None:
     b._dispatch({'cmd': 'io', 'action': 'importURL', 'format': 'ikawa'})
     _aw(b).importExternalURL.assert_not_called()
 
+def test_import_url_roastlog_rejects_http_scheme(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Security fix: RoastLog must use https only (prevents MITM redirect-to-file:// attacks).
+    # Even with the correct host, plain http:// is rejected.
+    b = _make_bridge()
+    sentinel = object()
+    fake_mod = MagicMock()
+    fake_mod.extractProfileRoastLog = sentinel
+    monkeypatch.setattr('importlib.import_module', lambda _name: fake_mod)
+    b._dispatch({'cmd': 'io', 'action': 'importURL', 'format': 'roastlog',
+                 'url': 'http://roastlog.com/roasts/profiles/?rid=42'})
+    # importExternalURL should NOT be called because http:// is rejected for roastlog
+    _aw(b).importExternalURL.assert_not_called()
+
+def test_import_url_ikawa_accepts_http_scheme(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Confirm that http:// URLs still work for ikawa (the fix is roastlog-specific).
+    # IKAWA doesn't fetch from the network (decodes base64 from the URL query string),
+    # so both http and https are acceptable for this format.
+    b = _make_bridge()
+    sentinel = object()
+    fake_mod = MagicMock()
+    fake_mod.extractProfileIkawaURL = sentinel
+    monkeypatch.setattr('importlib.import_module', lambda _name: fake_mod)
+    b._dispatch({'cmd': 'io', 'action': 'importURL', 'format': 'ikawa',
+                 'url': 'http://link.ikawacoffee.com/roast/abc123'})
+    _aw(b).importExternalURL.assert_called_once()
+
 
 # --- native temperature unit (Plan 11) ---------------------------------------------------------
 
