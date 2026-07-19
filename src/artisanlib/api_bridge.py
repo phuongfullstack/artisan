@@ -256,7 +256,8 @@ class APIBridge(QObject):
                 'phases_config': self._phases_config(self.aw.qmc),
                 'curves_config': self._curves_config(self.aw.qmc),
                 'axes_config': self._axes_config(self.aw.qmc),
-                'comm_config': self._comm_config()}
+                'comm_config': self._comm_config(),
+                'extra_devices': self._extra_devices(self.aw.qmc)}
 
     def _event_config(self) -> dict[str, Any]:
         # the 4 custom-event button type names (Artisan's qmc.etypes[0..3]; etypes[4] is the '--' sentinel)
@@ -508,6 +509,26 @@ class APIBridge(QObject):
                 'path': str(aw.ws.path), 'machineID': str(aw.ws.machineID),
             },
         }
+
+    @staticmethod
+    def _extra_devices(qmc:Any) -> list[dict[str, Any]]:
+        # read-only multi-channel telemetry: name/color/current-value per configured extra
+        # channel (canvas.py qmc.extradevices/extraname1-2/extradevicecolor1-2/extratemp1-2).
+        # Creating/reassigning an extra channel is out of scope (see plan scope note).
+        def last(seq:list[float]) -> float|None:
+            return seq[-1] if seq else None
+        n = len(qmc.extradevices)
+        out:list[dict[str, Any]] = []
+        for i in range(n):
+            out.append({
+                'name1': str(qmc.extraname1[i]) if i < len(qmc.extraname1) else '',
+                'name2': str(qmc.extraname2[i]) if i < len(qmc.extraname2) else '',
+                'color1': str(qmc.extradevicecolor1[i]) if i < len(qmc.extradevicecolor1) else '',
+                'color2': str(qmc.extradevicecolor2[i]) if i < len(qmc.extradevicecolor2) else '',
+                't1': last(qmc.extratemp1[i]) if i < len(qmc.extratemp1) else None,
+                't2': last(qmc.extratemp2[i]) if i < len(qmc.extratemp2) else None,
+            })
+        return out
 
     def _set_comm(self, payload:dict[str, Any]) -> None:
         # bridge-added safety net: Artisan's own comm-port dialog has NO mid-roast gate anywhere
@@ -916,6 +937,7 @@ class APIBridge(QObject):
             'curves_config': self._curves_config(qmc),
             'axes_config': self._axes_config(qmc),
             'comm_config': self._comm_config(),
+            'extra_devices': self._extra_devices(qmc),
         }
 
     def _collect(self) -> dict[str, Any]:
@@ -934,6 +956,7 @@ class APIBridge(QObject):
             'events_count': len(qmc.specialevents),
             'background_loaded': getattr(qmc, 'backgroundprofile', None) is not None,
             'pid': self._pid_state(self.aw),
+            'extra_devices': self._extra_devices(qmc),
         }
 
     def _push_telemetry(self) -> None:

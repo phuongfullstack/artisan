@@ -193,6 +193,14 @@ def _make_bridge(port: int = 0) -> APIBridge:
     aw.ws.port = 8080
     aw.ws.path = '/ws'
     aw.ws.machineID = 'roaster-1'
+    # --- extra-device telemetry (Plan 16 A3) ---
+    qmc.extradevices = [29, 6]  # 2 extra channels (device-type ids, unused by _extra_devices)
+    qmc.extraname1 = ['Drum RPM', 'Gas']
+    qmc.extraname2 = ['', 'Air']
+    qmc.extradevicecolor1 = ['#ff0000', '#00ff00']
+    qmc.extradevicecolor2 = ['#000000', '#0000ff']
+    qmc.extratemp1 = [[60.0, 61.0, 62.0], [10.0]]
+    qmc.extratemp2 = [[], [5.0, 5.5]]
     return APIBridge(aw, port or _free_port())
 
 
@@ -1625,3 +1633,31 @@ def test_comm_set_serial_timeout_rejects_non_finite() -> None:
     b = _make_bridge()
     b._dispatch({'cmd': 'comm', 'action': 'set', 'protocol': 'serial', 'timeout': float('inf')})
     assert _aw(b).ser.timeout == 2  # unchanged from fixture default
+
+
+# --- extra-device telemetry (read-only) ----------------------------------------------------------
+
+def test_extra_devices_shape() -> None:
+    out = APIBridge._extra_devices(_make_bridge().aw.qmc)
+    assert out == [
+        {'name1': 'Drum RPM', 'name2': '', 'color1': '#ff0000', 'color2': '#000000',
+         't1': 62.0, 't2': None},
+        {'name1': 'Gas', 'name2': 'Air', 'color1': '#00ff00', 'color2': '#0000ff',
+         't1': 10.0, 't2': 5.5},
+    ]
+
+def test_extra_devices_empty_when_none_configured() -> None:
+    q = _make_bridge().aw.qmc
+    q.extradevices = []
+    q.extraname1 = q.extraname2 = q.extradevicecolor1 = q.extradevicecolor2 = []
+    q.extratemp1 = q.extratemp2 = []
+    assert APIBridge._extra_devices(q) == []
+
+def test_hello_advertises_extra_devices() -> None:
+    hello = _make_bridge()._hello()
+    assert len(hello['extra_devices']) == 2
+
+def test_snapshot_and_telemetry_advertise_extra_devices() -> None:
+    bridge = _make_bridge()
+    assert len(bridge._snapshot()['extra_devices']) == 2
+    assert len(bridge._collect()['extra_devices']) == 2
