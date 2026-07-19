@@ -308,6 +308,15 @@ ARTISAN_API_BRIDGE_PORT=8765 python artisan.py        # add QT_QPA_PLATFORM=offs
   RMSE/MSE/RoR-delta comparison table the desktop UI shows. `type:'bkgnd'` re-fits against the
   already-loaded background and has no background-replacement side effect. The "fit all three"
   aggregate mode is not bridged — call one `type` at a time.
+- New command `transform{action:'apply', mapping_mode?:0|1|2, target_times?:[DRY,FCs,SCs,DROP],
+  target_temps?:[CHARGE,DRY,FCs,SCs,DROP]}` remaps a loaded profile's time/temperature landmarks
+  (Artisan's Profile Transposer). `mapping_mode` is discrete(0, default)/linear(1)/quadratic(2);
+  either target list may omit entries (`null`) to leave that landmark unchanged. Maps directly to
+  the real `profileTransformatorDlg.apply()` (constructed headlessly, never shown) — no
+  reimplemented math. Unlike `comm{set}`/`device{set}`, this has **no monitoring gate**, matching
+  the real desktop menu action exactly (verified: no such guard exists in Artisan's own
+  `transform()`). Echoes the transformed profile via the existing `snapshot` frame
+  (`timex`/`bt`/`et` reflect the new mapping).
 
 **Security model.** The server binds to **localhost only** and is off unless the env var is set. Because
 browsers can reach localhost, the bridge mitigates **cross-site WebSocket hijacking (CSWSH)**: any
