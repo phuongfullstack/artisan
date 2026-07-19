@@ -68,7 +68,8 @@ PROTOCOL_VERSION: Final[int] = 1
 _COMMANDS: Final[list[str]] = [
     'monitor', 'record', 'mark', 'event', 'slider', 'pid',
     'snapshot', 'profile', 'config', 'device', 'sampling', 'properties', 'alarms', 'io',
-    'events', 'batch', 'flavors', 'phases', 'curves', 'axes', 'report', 'comm', 'machine', 'analyze', 'ping']
+    'events', 'batch', 'flavors', 'phases', 'curves', 'axes', 'report', 'comm', 'machine',
+    'analyze', 'transform', 'ping']
 
 # third-party profile READERS reachable via aw.importExternal (module, extractor fn, file glob).
 # Artisan already ships these parsers; the bridge only routes a format string to the right one.
@@ -787,6 +788,62 @@ class APIBridge(QObject):
         with suppress(Exception):
             asyncio.run_coroutine_threadsafe(self._broadcast(frame), loop)
 
+    def _transform(self, payload:dict[str, Any]) -> None:
+        # Profile Transposer (artisanlib/transposer.py). Unlike comm{set}/device{set}, the real
+        # GPL transform() menu action (main.py:27987-27990) has NO monitoring gate anywhere in its
+        # code path -- verified, not an oversight -- so this deliberately does not add one either.
+        if str(payload.get('action', '')) != 'apply':
+            return
+        qmc = self.aw.qmc
+        mapping_mode = payload.get('mapping_mode')
+        if mapping_mode is not None:
+            try:
+                mm = int(mapping_mode)
+            except (TypeError, ValueError):
+                _log.warning('APIBridge: transform apply non-numeric mapping_mode: %r', mapping_mode)
+                return
+            if mm not in (0, 1, 2):
+                _log.warning('APIBridge: transform apply mapping_mode out of range: %r', mm)
+                return
+            qmc.transMappingMode = mm
+
+        from artisanlib.transposer import profileTransformatorDlg
+        from artisanlib.util import stringfromseconds
+
+        # constructed but never shown (.show()/.exec() never called) -- building the dialog's
+        # widgets runs no nested event loop and cannot stall the GUI thread
+        dlg = profileTransformatorDlg(self.aw, self.aw)
+        try:
+            target_times = payload.get('target_times')  # [DRY, FCs, SCs, DROP] seconds or null
+            if isinstance(target_times, list) and dlg.time_target_widgets is not None:
+                for widget, value in zip(dlg.time_target_widgets, target_times, strict=False):
+                    if widget is None or value is None:
+                        continue
+                    try:
+                        v = float(value)
+                    except (TypeError, ValueError):
+                        continue
+                    if math.isfinite(v):
+                        widget.setText(stringfromseconds(v))
+
+            target_temps = payload.get('target_temps')  # [CHARGE, DRY, FCs, SCs, DROP] or null
+            if isinstance(target_temps, list) and dlg.temp_target_widgets is not None:
+                for widget, value in zip(dlg.temp_target_widgets, target_temps, strict=False):
+                    if widget is None or value is None:
+                        continue
+                    try:
+                        v = float(value)
+                    except (TypeError, ValueError):
+                        continue
+                    if math.isfinite(v):
+                        widget.setText(f'{v:.2f}')
+
+            dlg.apply() # re-reads target_times/target_temps from the widgets just filled
+        finally:
+            dlg.deleteLater()
+
+        self._push_snapshot()  # echo the transformed profile back (timex/bt/et already in snapshot)
+
     async def _ws_handler(self, request:'Request') -> 'web.StreamResponse':
         if not self._auth_ok(request):
             return web.Response(status=403, text='forbidden')
@@ -1247,6 +1304,8 @@ class APIBridge(QObject):
                 self._set_axes(payload)
             elif cmd == 'analyze':
                 self._analyze(payload)
+            elif cmd == 'transform':
+                self._transform(payload)
         except Exception as e: # pylint: disable=broad-except
             _log.exception(e)
 

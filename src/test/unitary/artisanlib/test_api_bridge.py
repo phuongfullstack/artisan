@@ -16,7 +16,7 @@ import socket
 import asyncio
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -1880,3 +1880,86 @@ def test_analyze_fit_pushes_failure_result_on_missing_background() -> None:
     b._push_analyze_result = MagicMock()  # type: ignore[method-assign]
     b._analyze({'action': 'fit', 'type': 'bkgnd'})
     b._push_analyze_result.assert_called_once_with(False, '')
+
+# --- transform (profile transposer) ---------------------------------------------------------
+
+def test_transform_apply_wrong_action_is_noop() -> None:
+    b = _make_bridge()
+    with patch('artisanlib.transposer.profileTransformatorDlg') as mock_cls:
+        b._dispatch({'cmd': 'transform', 'action': 'list'})
+    mock_cls.assert_not_called()
+
+def test_transform_apply_sets_mapping_mode() -> None:
+    b = _make_bridge()
+    mock_dlg = MagicMock()
+    mock_dlg.time_target_widgets = [None, None, None, None]
+    mock_dlg.temp_target_widgets = [None, None, None, None, None]
+    with patch('artisanlib.transposer.profileTransformatorDlg', return_value=mock_dlg):
+        b._transform({'action': 'apply', 'mapping_mode': 2})
+    assert _aw(b).qmc.transMappingMode == 2
+
+def test_transform_apply_rejects_out_of_range_mapping_mode() -> None:
+    b = _make_bridge()
+    _aw(b).qmc.transMappingMode = 0
+    with patch('artisanlib.transposer.profileTransformatorDlg') as mock_cls:
+        b._transform({'action': 'apply', 'mapping_mode': 5})
+    mock_cls.assert_not_called()
+    assert _aw(b).qmc.transMappingMode == 0  # unchanged
+
+def test_transform_apply_fills_time_target_widgets_in_order() -> None:
+    b = _make_bridge()
+    time_widgets = [MagicMock(), MagicMock(), None, MagicMock()]  # DRY, FCs, SCs(unset), DROP
+    mock_dlg = MagicMock()
+    mock_dlg.time_target_widgets = time_widgets
+    mock_dlg.temp_target_widgets = [None, None, None, None, None]
+    with patch('artisanlib.transposer.profileTransformatorDlg', return_value=mock_dlg):
+        b._transform({'action': 'apply', 'target_times': [600, 900, None, 1200]})
+    time_widgets[0].setText.assert_called_once()  # DRY -> set
+    time_widgets[1].setText.assert_called_once()  # FCs -> set
+    time_widgets[3].setText.assert_called_once()  # DROP -> set
+    mock_dlg.apply.assert_called_once()
+
+def test_transform_apply_fills_temp_target_widgets_in_order() -> None:
+    b = _make_bridge()
+    temp_widgets = [MagicMock(), None, MagicMock(), MagicMock(), MagicMock()]  # CHARGE,DRY(unset),FCs,SCs,DROP
+    mock_dlg = MagicMock()
+    mock_dlg.time_target_widgets = [None, None, None, None]
+    mock_dlg.temp_target_widgets = temp_widgets
+    with patch('artisanlib.transposer.profileTransformatorDlg', return_value=mock_dlg):
+        b._transform({'action': 'apply', 'target_temps': [200.0, None, 205.0, 210.0, 400.0]})
+    temp_widgets[0].setText.assert_called_once_with('200.00')
+    temp_widgets[2].setText.assert_called_once_with('205.00')
+    temp_widgets[3].setText.assert_called_once_with('210.00')
+    temp_widgets[4].setText.assert_called_once_with('400.00')
+    mock_dlg.apply.assert_called_once()
+
+def test_transform_apply_ignores_non_finite_values() -> None:
+    b = _make_bridge()
+    time_widgets = [MagicMock(), None, None, None]
+    mock_dlg = MagicMock()
+    mock_dlg.time_target_widgets = time_widgets
+    mock_dlg.temp_target_widgets = [None, None, None, None, None]
+    with patch('artisanlib.transposer.profileTransformatorDlg', return_value=mock_dlg):
+        b._transform({'action': 'apply', 'target_times': [float('inf'), None, None, None]})
+    time_widgets[0].setText.assert_not_called()
+    mock_dlg.apply.assert_called_once()
+
+def test_transform_apply_disposes_dialog() -> None:
+    b = _make_bridge()
+    mock_dlg = MagicMock()
+    mock_dlg.time_target_widgets = [None, None, None, None]
+    mock_dlg.temp_target_widgets = [None, None, None, None, None]
+    with patch('artisanlib.transposer.profileTransformatorDlg', return_value=mock_dlg):
+        b._transform({'action': 'apply'})
+    mock_dlg.deleteLater.assert_called_once()
+
+def test_transform_registered_in_commands() -> None:
+    assert 'transform' in _make_bridge()._hello()['commands']
+
+def test_dispatch_transform_apply_when_not_started_is_noop() -> None:
+    b = _make_bridge()
+    mock_dlg = MagicMock()
+    mock_dlg.time_target_widgets = [None, None, None, None]
+    mock_dlg.temp_target_widgets = [None, None, None, None, None]
+    with patch('artisanlib.transposer.profileTransformatorDlg', return_value=mock_dlg):
+        b._dispatch({'cmd': 'transform', 'action': 'apply'})  # _loop is None -> must not raise
