@@ -68,7 +68,7 @@ PROTOCOL_VERSION: Final[int] = 1
 _COMMANDS: Final[list[str]] = [
     'monitor', 'record', 'mark', 'event', 'slider', 'pid',
     'snapshot', 'profile', 'config', 'device', 'sampling', 'properties', 'alarms', 'io',
-    'events', 'batch', 'flavors', 'phases', 'curves', 'axes', 'report', 'comm', 'machine', 'ping']
+    'events', 'batch', 'flavors', 'phases', 'curves', 'axes', 'report', 'comm', 'machine', 'analyze', 'ping']
 
 # third-party profile READERS reachable via aw.importExternal (module, extractor fn, file glob).
 # Artisan already ships these parsers; the bridge only routes a format string to the right one.
@@ -756,6 +756,19 @@ class APIBridge(QObject):
         qmc.redraw(recomputeAllDeltas=False)
         self._push_snapshot()  # echo the change back (snapshot.axes_config)
 
+    def _analyze(self, payload:dict[str, Any]) -> None:
+        # curve-fit analysis: exp parameter maps fit type to analysisfitCurves() argument
+        # type 'all' -> exp=-1, 'ln' -> exp=0, 'quadratic' -> exp=2, 'cubic' -> exp=3, 'background' -> exp=4
+        if str(payload.get('action', '')) != 'fit':
+            return
+        fit_type = str(payload.get('type', ''))
+        type_map = {'all': -1, 'ln': 0, 'quadratic': 2, 'cubic': 3, 'background': 4}
+        exp = type_map.get(fit_type)
+        if exp is None:
+            _log.warning('APIBridge: analyze fit with unknown type %r', fit_type)
+            return
+        self.aw.analysisfitCurves(exp)
+
     async def _ws_handler(self, request:'Request') -> 'web.StreamResponse':
         if not self._auth_ok(request):
             return web.Response(status=403, text='forbidden')
@@ -1214,6 +1227,8 @@ class APIBridge(QObject):
                 self._set_curves(payload)
             elif cmd == 'axes':
                 self._set_axes(payload)
+            elif cmd == 'analyze':
+                self._analyze(payload)
         except Exception as e: # pylint: disable=broad-except
             _log.exception(e)
 

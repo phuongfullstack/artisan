@@ -121,6 +121,10 @@ def _make_bridge(port: int = 0) -> APIBridge:
     qmc.cuppingnotes = 'cupping'
     qmc.calcEnergyuse = MagicMock(return_value=(
         {'BTU_batch': 1234.5, 'CO2_batch': 678.9, 'CO2_batch_per_green_kg': 0.68}, []))
+    # --- analysis (Plan 17 A1) ---
+    qmc.timeindexB = [-1, 0, 0, 0, 0, 0, 0, 0]
+    qmc.backgroundprofile = None
+    qmc.analysisresultsstr = ''
     aw.qmc = qmc
     aw.moveslider = MagicMock()
     aw.fireslideraction = MagicMock()
@@ -211,6 +215,8 @@ def _make_bridge(port: int = 0) -> APIBridge:
     aw.scale_manager.get_scale2_id = MagicMock(return_value=None)
     aw.scale_manager.get_scale2_last_weight = MagicMock(return_value=None)
     aw.get_custom_scale_name = MagicMock(return_value='Kitchen Scale')
+    # --- analysis (Plan 17 A1) ---
+    aw.analysisfitCurves = MagicMock()
     return APIBridge(aw, port or _free_port())
 
 
@@ -1761,3 +1767,55 @@ def test_machine_list_unsupported_action_is_noop() -> None:
 
 def test_machine_registered_in_commands() -> None:
     assert 'machine' in _make_bridge()._hello()['commands']
+
+
+# --- analysis: curve fit (Plan 17 A1) -------------------------------------------------------
+
+def test_analyze_registered_in_commands() -> None:
+    assert 'analyze' in _make_bridge()._hello()['commands']
+    assert 'analyze' in _COMMANDS
+
+def test_analyze_fit_all() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'analyze', 'action': 'fit', 'type': 'all'})
+    _aw(bridge).analysisfitCurves.assert_called_once_with(-1)
+
+def test_analyze_fit_ln() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'analyze', 'action': 'fit', 'type': 'ln'})
+    _aw(bridge).analysisfitCurves.assert_called_once_with(0)
+
+def test_analyze_fit_quadratic() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'analyze', 'action': 'fit', 'type': 'quadratic'})
+    _aw(bridge).analysisfitCurves.assert_called_once_with(2)
+
+def test_analyze_fit_cubic() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'analyze', 'action': 'fit', 'type': 'cubic'})
+    _aw(bridge).analysisfitCurves.assert_called_once_with(3)
+
+def test_analyze_fit_background() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'analyze', 'action': 'fit', 'type': 'background'})
+    _aw(bridge).analysisfitCurves.assert_called_once_with(4)
+
+def test_analyze_unknown_type_is_noop() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'analyze', 'action': 'fit', 'type': 'unknown'})
+    _aw(bridge).analysisfitCurves.assert_not_called()
+
+def test_analyze_unknown_action_is_noop() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'analyze', 'action': 'bogus', 'type': 'all'})
+    _aw(bridge).analysisfitCurves.assert_not_called()
+
+def test_analyze_missing_action_is_noop() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'analyze', 'type': 'all'})
+    _aw(bridge).analysisfitCurves.assert_not_called()
+
+def test_analyze_missing_type_is_noop() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({'cmd': 'analyze', 'action': 'fit'})
+    _aw(bridge).analysisfitCurves.assert_not_called()
