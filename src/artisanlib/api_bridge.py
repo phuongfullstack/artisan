@@ -507,7 +507,7 @@ class APIBridge(QObject):
             },
             'ws': {
                 'host': str(aw.ws.host), 'port': int(aw.ws.port),
-                'path': str(aw.ws.path), 'machineID': str(aw.ws.machineID),
+                'path': str(aw.ws.path), 'machineID': int(aw.ws.machineID),
             },
         }
 
@@ -675,7 +675,7 @@ class APIBridge(QObject):
             changed |= set_str('host')
             changed |= set_int('port')
             changed |= set_str('path')
-            changed |= set_str('machineID')
+            changed |= set_int('machineID')
         if not changed:
             return
         qmc.intChannel.cache_clear()

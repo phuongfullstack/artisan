@@ -193,7 +193,7 @@ def _make_bridge(port: int = 0) -> APIBridge:
     aw.ws.host = '192.168.1.52'
     aw.ws.port = 8080
     aw.ws.path = '/ws'
-    aw.ws.machineID = 'roaster-1'
+    aw.ws.machineID = 3  # wsport.py declares machineID:int (not str)
     # --- extra-device telemetry (Plan 16 A3) ---
     qmc.extradevices = [29, 6]  # 2 extra channels (device-type ids, unused by _extra_devices)
     qmc.extraname1 = ['Drum RPM', 'Gas']
@@ -1574,7 +1574,7 @@ def test_comm_config_shape() -> None:
         's7': {'host': '192.168.1.51', 'port': 102, 'rack': 0, 'slot': 1},
         'mqtt': {'host': 'mqtt.example.com', 'port': 1883, 'user': 'roaster',
                 'topic': 'roastworld/telemetry'},  # NOTE: no 'password' key
-        'ws': {'host': '192.168.1.52', 'port': 8080, 'path': '/ws', 'machineID': 'roaster-1'},
+        'ws': {'host': '192.168.1.52', 'port': 8080, 'path': '/ws', 'machineID': 3},
     }
 
 def test_comm_config_never_echoes_mqtt_password() -> None:
@@ -1670,6 +1670,19 @@ def test_comm_set_refused_while_monitoring_does_not_broadcast_snapshot() -> None
     b._dispatch({'cmd': 'comm', 'action': 'set', 'protocol': 'serial', 'comport': 'COM9'})
     assert _aw(b).ser.comport == 'COM3'  # unchanged
     b._push_snapshot.assert_not_called()
+
+def test_comm_set_ws_machine_id_is_int() -> None:
+    """wsport.py declares machineID:int and serializes it as a number on the wire (wsport.py:373);
+    the bridge must not stringify it (regression: was set_str, corrupting the field to a str)."""
+    b = _make_bridge()
+    b._dispatch({'cmd': 'comm', 'action': 'set', 'protocol': 'ws', 'machineID': 5})
+    assert _aw(b).ws.machineID == 5
+    assert isinstance(_aw(b).ws.machineID, int)
+    assert not isinstance(_aw(b).ws.machineID, str)
+    cfg = b._comm_config()
+    assert cfg['ws']['machineID'] == 5
+    assert isinstance(cfg['ws']['machineID'], int)
+    assert not isinstance(cfg['ws']['machineID'], str)
 
 
 # --- extra-device telemetry (read-only) ----------------------------------------------------------
