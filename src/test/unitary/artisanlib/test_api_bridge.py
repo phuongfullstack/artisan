@@ -63,6 +63,10 @@ def _make_bridge(port: int = 0) -> APIBridge:
     qmc.specialeventstype = []
     qmc.specialeventsvalue = []
     qmc.specialeventsStrings = []
+    qmc.backgroundEvents = []       # background event records (Plan 28), mirror specialevents*
+    qmc.backgroundEtypes = []
+    qmc.backgroundEvalues = []
+    qmc.backgroundEStrings = []
     qmc.mode = 'C'          # engine native temperature unit ('C'/'F'); serializable for hello/snapshot
     qmc.etypes = ['Air', 'Drum', 'Damper', 'Burner', '--']  # custom-event button type names
     qmc.flavorlabels = ['Acidity', 'Sweetness', 'Body', 'Aroma']  # cupping/flavor spider axes
@@ -451,6 +455,18 @@ def test_snapshot_shape() -> None:
     assert s['background_loaded'] is False
     assert s['bg_timex'] == [1.0, 2.0]
     assert s['bg_bt'] == [88.0, 89.0] and s['bg_et'] == [170.0, 171.0]
+    assert s['bg_events'] == []
+
+def test_snapshot_exposes_bg_events() -> None:
+    bridge = _make_bridge()
+    _aw(bridge).qmc.backgroundEvents = [1]          # index into timeB
+    _aw(bridge).qmc.backgroundEtypes = [0]
+    _aw(bridge).qmc.backgroundEvalues = [5.0]
+    _aw(bridge).qmc.backgroundEStrings = ['Air 50']
+    snap = bridge._snapshot()
+    assert snap['bg_events'] == [
+        {'t': 2.0, 'type': 0, 'value': 5.0, 'description': 'Air 50'}
+    ]  # t = timeB[backgroundEvents[0]] = timeB[1] = 2.0 (qmc.timeB = [1.0, 2.0] in the fixture)
 
 def test_push_snapshot_noop_when_not_started() -> None:
     _make_bridge()._push_snapshot()  # loop is None -> must not raise

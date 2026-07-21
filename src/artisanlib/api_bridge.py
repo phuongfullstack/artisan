@@ -1089,6 +1089,25 @@ class APIBridge(QObject):
         return out
 
     @staticmethod
+    def _background_events(qmc:Any) -> list[dict[str, Any]]:
+        # background event records, mirroring _events() but indexed into the background time
+        # array (timeB); read-only serialization of qmc.backgroundEvents/Etypes/Evalues/EStrings.
+        timeB = qmc.timeB
+        idxs = qmc.backgroundEvents
+        types = qmc.backgroundEtypes
+        values = qmc.backgroundEvalues
+        strings = qmc.backgroundEStrings
+        out:list[dict[str, Any]] = []
+        for i, ix in enumerate(idxs):
+            out.append({
+                't': timeB[ix] if 0 <= ix < len(timeB) else None,
+                'type': types[i] if i < len(types) else None,
+                'value': values[i] if i < len(values) else None,
+                'description': strings[i] if i < len(strings) else '',
+            })
+        return out
+
+    @staticmethod
     def _pid_state(aw:Any) -> dict[str, Any]:
         # live PID controller state: active flag, current SV, software-PID duty output %, gains,
         # and whether a ramp/soak pattern is engaged. All fields are plain JSON scalars or null.
@@ -1221,6 +1240,7 @@ class APIBridge(QObject):
             'bg_timex': list(qmc.timeB),   # background reference curve (timeB/temp2B=BT/temp1B=ET)
             'bg_bt': list(qmc.temp2B),
             'bg_et': list(qmc.temp1B),
+            'bg_events': self._background_events(qmc),
             'properties': self._properties_block(qmc),
             'pid': self._pid_state(self.aw),
             'event_config': self._event_config(),  # echoed here too so events{set} reflects via snapshot
