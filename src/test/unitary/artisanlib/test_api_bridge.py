@@ -554,6 +554,15 @@ def test_load_background_data_rejects_bad_timeindex_length() -> None:
     })
     _aw(bridge).loadBackgroundSignal.emit.assert_not_called()
 
+def test_load_background_data_rejects_out_of_range_timeindex() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({
+        'cmd': 'profile', 'action': 'loadBackgroundData',
+        'timex': [0, 1, 2], 'bt': [200, 150, 196], 'et': [210, 165, 205],
+        'timeindex': [0, 1, 0, 0, 0, 0, 9, 0],  # DROP index 9 >= len(timex)=3
+    })
+    _aw(bridge).loadBackgroundSignal.emit.assert_not_called()
+
 
 # --- config ------------------------------------------------------------------------------------
 

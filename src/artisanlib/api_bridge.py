@@ -1453,6 +1453,10 @@ class APIBridge(QObject):
                 timeindex.append(int(v))
             except (ValueError, TypeError):
                 return
+        # reject out-of-range indices (-1 is Artisan's "no CHARGE" sentinel; 0..n-1 valid)
+        for idx in timeindex:
+            if idx < -1 or idx >= n:
+                return
         mode = payload.get('mode')
         if mode not in ('C', 'F'):
             mode = self.aw.qmc.mode
