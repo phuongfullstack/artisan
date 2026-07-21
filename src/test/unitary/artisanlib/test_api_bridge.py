@@ -2129,10 +2129,29 @@ def test_wheel_set_rejects_non_finite() -> None:
 
 def test_wheel_set_rejects_ring_count_mismatch() -> None:
     b = _make_bridge()
-    bad = {**_VALID_WHEEL, 'wradii': [50.0, 50.0]}  # 2 rings but wheelnames has 1
+    bad = {**_VALID_WHEEL, 'wradii': []}  # shorter than wheelnames (n=1) — still rejected
     before = _aw(b).qmc.wradii
     b._dispatch({'cmd': 'wheel', 'action': 'set', 'wheel': bad})
     assert _aw(b).qmc.wradii == before
+
+
+def test_wheel_set_accepts_surplus_scalar_slots_and_truncates() -> None:
+    # Artisan's shipped default has wheeltextsize=[10,10,10,10] for a 3-ring demo
+    # (canvas.py:2260). Surplus slots must round-trip: accepted, truncated to n on write.
+    b = _make_bridge()
+    surplus = {
+        **_VALID_WHEEL,
+        'wradii': [100.0, 999.0],
+        'startangle': [0.0, 999.0],
+        'projection': [0, 9],
+        'wheeltextsize': [12, 99],
+    }
+    b._dispatch({'cmd': 'wheel', 'action': 'set', 'wheel': surplus})
+    qmc = _aw(b).qmc
+    assert qmc.wradii == [100.0]
+    assert qmc.startangle == [0.0]
+    assert qmc.projection == [0]
+    assert qmc.wheeltextsize == [12]
 
 
 def test_wheel_set_rejects_non_dict_wheel() -> None:

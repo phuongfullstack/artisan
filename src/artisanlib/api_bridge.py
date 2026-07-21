@@ -699,13 +699,17 @@ class APIBridge(QObject):
                 self._push_wheel_result('set', False, '')
                 return
             qmc = self.aw.qmc
+            n = len(wheel['wheelnames'])
+            # Truncate per-ring scalar lists to the ring count. Artisan's own shipped default
+            # (canvas.py:2255-2260) has wheeltextsize=[10,10,10,10] for a 3-ring demo — len>=n is
+            # accepted by _wheel_valid; we keep only the first n on write so qmc stays consistent.
             qmc.wheelnames = wheel['wheelnames']
             qmc.segmentlengths = wheel['segmentlengths']
             qmc.segmentsalpha = wheel['segmentsalpha']
-            qmc.wradii = wheel['wradii']
-            qmc.startangle = wheel['startangle']
-            qmc.projection = wheel['projection']
-            qmc.wheeltextsize = wheel['wheeltextsize']
+            qmc.wradii = list(wheel['wradii'][:n])
+            qmc.startangle = list(wheel['startangle'][:n])
+            qmc.projection = list(wheel['projection'][:n])
+            qmc.wheeltextsize = list(wheel['wheeltextsize'][:n])
             qmc.wheelcolor = wheel['wheelcolor']
             qmc.wheellabelparent = wheel['wheelparent']  # wire name 'wheelparent' -> qmc attr wheellabelparent
             qmc.wheeledge = wheel['wheeledge']
@@ -765,15 +769,18 @@ class APIBridge(QObject):
                 parent_ok = key != 'wheelparent' or all(isinstance(v, int) and not isinstance(v, bool) for v in ring)
                 if not (numeric_ok and color_ok and parent_ok):
                     return False
+        # Per-ring scalar lists: accept len >= n (Artisan's shipped default has a spare
+        # wheeltextsize slot — canvas.py:2260). Callers truncate to n on write.
         for key in ('wradii', 'startangle'):
             field = wheel.get(key)
-            if not isinstance(field, list) or len(field) != n or \
-                    not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in field):
+            if not isinstance(field, list) or len(field) < n or \
+                    not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+                            for v in field[:n]):
                 return False
         for key in ('projection', 'wheeltextsize'):
             field = wheel.get(key)
-            if not isinstance(field, list) or len(field) != n or \
-                    not all(isinstance(v, int) and not isinstance(v, bool) for v in field):
+            if not isinstance(field, list) or len(field) < n or \
+                    not all(isinstance(v, int) and not isinstance(v, bool) for v in field[:n]):
                 return False
         for key in ('wheeledge', 'wheellinewidth', 'wheelaspect'):
             v = wheel.get(key)
