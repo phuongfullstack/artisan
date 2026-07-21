@@ -321,9 +321,22 @@ ARTISAN_API_BRIDGE_PORT=8765 python artisan.py        # add QT_QPA_PLATFORM=offs
   title?:str, mode?:'C'|'F'}` lets a client load a drawn/generated profile as the engine's
   background without an `.alog` file on disk: the bridge validates the arrays (equal-length,
   finite, `timex` strictly increasing, `timeindex` exactly 8 ints), builds a `ProfileData`-shaped
-  dict (`temp1`←`et`, `temp2`←`bt`, Artisan's ET/BT convention), writes it via `util.serialize` to
+  dict (`temp1`←`et`, `temp2`←`bt`, Artisan's ET/BT convention),   writes it via `util.serialize` to
   a fixed temp-dir path (overwritten each call), and emits the same verified
   `loadBackgroundSignal` the existing `loadBackground` action uses — no new engine method.
+- `hello`/`snapshot` carry a `wheel_config` block: the exact `Wheel` shape (`wheelnames`,
+  `segmentlengths`, `segmentsalpha`, `wradii`, `startangle`, `projection`, `wheeltextsize`,
+  `wheelcolor`, `wheelparent`, `wheeledge`, `wheellinewidth`, `wheellinecolor`, `wheeltextcolor`,
+  `wheelaspect`) already produced verbatim by `aw.getWheelGraph()` — the Wheel Graph is a generic
+  hierarchical multi-ring diagram (e.g. the SCA flavor wheel), independent of roast telemetry. New
+  command `wheel{action:'set', wheel:{...}}` validates the whole structure (equal per-ring array
+  lengths, finite numbers, non-empty strings) before atomically writing every corresponding
+  `qmc.wheel*` attribute — all-or-nothing, mirroring `alarms{action:'set'}`'s whole-array-replace
+  pattern; echoes via `snapshot.wheel_config`. `wheel{action:'load'|'save', path:string}` map to the
+  real `aw.loadWheel(path)` / `serialize(path, aw.getWheelGraph())` (the same two calls the desktop
+  Wheel Graph Editor's own Open/Save File buttons make) and broadcast a `wheel_result`
+  frame (`{type, action, ok, path}`). No monitoring gate — wheel data has no relation to roast
+  state, matching the desktop dialog itself (openable regardless of `flagon`).
 
 **Security model.** The server binds to **localhost only** and is off unless the env var is set. Because
 browsers can reach localhost, the bridge mitigates **cross-site WebSocket hijacking (CSWSH)**: any
