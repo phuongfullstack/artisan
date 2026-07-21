@@ -877,6 +877,14 @@ _FAKE_PROFILE = {
     'specialeventstype': [0],
     'specialeventsvalue': [3.0],
     'specialeventsStrings': ['gas 50'],
+    'beans': 'Ethiopia Guji',
+    'weight': [1000.0, 850.0, 'g'],
+    'roastbatchprefix': '#',
+    'roastbatchnr': 12,
+    'roastepoch': 1700000000,
+    'whole_color': 55.0,
+    'ground_color': 62.0,
+    'roastingnotes': 'clean cup',
 }
 
 def test_profile_data_shape(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -892,12 +900,25 @@ def test_profile_data_shape(monkeypatch: pytest.MonkeyPatch) -> None:
     assert d['et'] == [200.0, 150.0, 170.0, 200.0, 210.0]
     assert d['timeindex'] == [0, 2, 3, 0, 0, 0, 4, 0]
     assert d['events'] == [{'t': 30.0, 'type': 0, 'value': 3.0, 'description': 'gas 50'}]
+    # roast-metadata subset (read-only, additive; mirrors _properties_block's source keys)
+    assert d['beans'] == 'Ethiopia Guji'
+    assert d['weight_in'] == 1000.0 and d['weight_out'] == 850.0 and d['weight_unit'] == 'g'
+    assert d['batch_prefix'] == '#' and d['batch_nr'] == 12
+    assert d['roast_epoch'] == 1700000000
+    assert d['whole_color'] == 55.0 and d['ground_color'] == 62.0
+    assert d['roasting_notes'] == 'clean cup'
 
 def test_profile_data_missing_file_is_empty(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr('artisanlib.util.deserialize', lambda _p: {})
     d = APIBridge._profile_data('C:/roasts/nope.alog')
     assert d['type'] == 'profileData' and d['n'] == 0 and d['timex'] == []
     assert d['timeindex'] == [-1, 0, 0, 0, 0, 0, 0, 0]
+    # roast-metadata subset: safe defaults when the fields are absent from the .alog
+    assert d['beans'] == '' and d['weight_in'] is None and d['weight_out'] is None and d['weight_unit'] == ''
+    assert d['batch_prefix'] == '' and d['batch_nr'] == 0
+    assert d['roast_epoch'] is None
+    assert d['whole_color'] == 0.0 and d['ground_color'] == 0.0
+    assert d['roasting_notes'] == ''
 
 def test_profile_read_dispatch_noop_when_not_started() -> None:
     _make_bridge()._dispatch({'cmd': 'profile', 'action': 'read', 'path': 'C:/roasts/guji.alog'})  # loop None -> no raise

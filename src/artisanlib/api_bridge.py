@@ -1298,7 +1298,7 @@ class APIBridge(QObject):
     def _profile_data(path:str) -> dict[str, Any]:
         # read-only: deserialize an .alog to a clean, documented JSON frame WITHOUT touching the
         # engine model. Lets a client load N past profiles for comparison as pure data.
-        from artisanlib.util import deserialize
+        from artisanlib.util import decodeLocalStrict, deserialize
         profile = deserialize(path)
         timex:list[float] = list(profile.get('timex', []))
         et:list[float] = list(profile.get('temp1', []))   # Artisan temp1 == ET
@@ -1316,6 +1316,26 @@ class APIBridge(QObject):
                 'value': values[i] if i < len(values) else None,
                 'description': strings[i] if i < len(strings) else '',
             })
+
+        def num(v:Any) -> float|None:
+            return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+        # roast-metadata subset (read-only, additive): same source keys ApplicationWindow writes
+        # into a serialized .alog (see profileProductionData()/_properties_block() for the same
+        # mapping against the live qmc model). Locale-encoded strings are decoded symmetrically to
+        # how they are encodeLocalStrict()-ed on save; weight is a serialized [in, out, unit] list.
+        weight = profile.get('weight')
+        weight_in:float|None = None
+        weight_out:float|None = None
+        weight_unit = ''
+        if isinstance(weight, (list, tuple)):
+            if len(weight) > 0:
+                weight_in = num(weight[0])
+            if len(weight) > 1:
+                weight_out = num(weight[1])
+            if len(weight) > 2:
+                weight_unit = decodeLocalStrict(weight[2], 'g')
+
         return {
             'type': 'profileData',
             'protocol': PROTOCOL_VERSION,
@@ -1328,6 +1348,16 @@ class APIBridge(QObject):
             'et': et,
             'timeindex': (ti + [-1, 0, 0, 0, 0, 0, 0, 0])[:8],
             'events': events,
+            'beans': decodeLocalStrict(profile.get('beans'), ''),
+            'weight_in': weight_in,
+            'weight_out': weight_out,
+            'weight_unit': weight_unit,
+            'batch_prefix': decodeLocalStrict(profile.get('roastbatchprefix'), ''),
+            'batch_nr': int(profile.get('roastbatchnr') or 0),
+            'roast_epoch': num(profile.get('roastepoch')),
+            'whole_color': num(profile.get('whole_color')) or 0.0,
+            'ground_color': num(profile.get('ground_color')) or 0.0,
+            'roasting_notes': decodeLocalStrict(profile.get('roastingnotes'), ''),
         }
 
     @staticmethod
