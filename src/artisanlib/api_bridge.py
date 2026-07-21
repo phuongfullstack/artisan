@@ -1400,6 +1400,8 @@ class APIBridge(QObject):
             if not path:
                 return
             self.aw.loadBackgroundSignal.emit(path, True) # queued -> loads on the GUI thread
+        elif action == 'loadBackgroundData':
+            self._load_background_data(payload)
         elif action == 'clearBackground':
             self.aw.deleteBackground() # aw method (main.py); runs on the GUI thread (dispatch is queued there)
         elif action == 'read':
@@ -1408,6 +1410,69 @@ class APIBridge(QObject):
             self._push_profile_data(path) # broadcast the deserialized arrays; no engine mutation
         else:
             _log.warning('APIBridge: unknown profile action %r', action)
+
+    def _load_background_data(self, payload:dict[str, Any]) -> None:
+        # Build an .alog from client-drawn arrays and load it as the engine background via the SAME
+        # verified path action=='loadBackground' uses. temp1==ET, temp2==BT (Artisan convention).
+        import os
+        import tempfile
+        from artisanlib.util import serialize
+
+        def _floats(key:str) -> list[float] | None:
+            raw = payload.get(key)
+            if not isinstance(raw, list):
+                return None
+            out:list[float] = []
+            for v in raw:
+                try:
+                    f = float(v)
+                except (ValueError, TypeError):
+                    return None
+                if not math.isfinite(f):
+                    return None
+                out.append(f)
+            return out
+
+        timex = _floats('timex')
+        bt = _floats('bt')
+        et = _floats('et')
+        if timex is None or bt is None or et is None:
+            return
+        n = len(timex)
+        if n < 2 or n > 100000 or len(bt) != n or len(et) != n:
+            return
+        for i in range(1, n):
+            if not timex[i] > timex[i - 1]:
+                return
+        ti_raw = payload.get('timeindex')
+        if not isinstance(ti_raw, list) or len(ti_raw) != 8:
+            return
+        timeindex:list[int] = []
+        for v in ti_raw:
+            try:
+                timeindex.append(int(v))
+            except (ValueError, TypeError):
+                return
+        mode = payload.get('mode')
+        if mode not in ('C', 'F'):
+            mode = self.aw.qmc.mode
+        title = str(payload.get('title') or 'Designed target')
+        profile:dict[str, Any] = {
+            'title': title,
+            'mode': mode,
+            'timex': timex,
+            'temp1': et,   # Artisan temp1 == ET
+            'temp2': bt,   # Artisan temp2 == BT
+            'timeindex': timeindex,
+            'specialevents': [],
+            'specialeventstype': [],
+            'specialeventsvalue': [],
+            'specialeventsStrings': [],
+            'flavors': [0.0, 0.0],   # loadbackground() indexes [0] and [-1]; >=2 required
+        }
+        path = os.path.join(tempfile.gettempdir(), 'roaster-designer-bg.alog')
+        serialize(path, profile)
+        self.aw.loadBackgroundSignal.emit(path, True) # queued -> loads on the GUI thread
 
     def _config(self, payload:dict[str, Any]) -> None:
         if 'interval_ms' in payload:

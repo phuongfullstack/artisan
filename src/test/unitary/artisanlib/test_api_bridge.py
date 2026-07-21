@@ -491,6 +491,70 @@ def test_profile_open_null_path_is_noop() -> None:
     _aw(bridge).loadFile.assert_not_called()
 
 
+# --- designer -> background (loadBackgroundData) ------------------------------------------------
+
+def _read_serialized(path: str) -> dict:
+    import ast
+    with open(path, encoding='utf-8') as f:
+        return ast.literal_eval(f.read())
+
+def test_load_background_data_writes_file_and_emits() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({
+        'cmd': 'profile', 'action': 'loadBackgroundData',
+        'timex': [0, 1, 2], 'bt': [200, 150, 196], 'et': [210, 165, 205],
+        'timeindex': [0, 1, 0, 0, 0, 0, 2, 0], 'title': 'Designed target', 'mode': 'C',
+    })
+    aw = _aw(bridge)
+    assert aw.loadBackgroundSignal.emit.call_count == 1
+    (path, redraw) = aw.loadBackgroundSignal.emit.call_args.args
+    assert redraw is True
+    prof = _read_serialized(path)
+    assert prof['temp2'] == [200.0, 150.0, 196.0]   # BT
+    assert prof['temp1'] == [210.0, 165.0, 205.0]   # ET
+    assert prof['timex'] == [0.0, 1.0, 2.0]
+    assert prof['timeindex'] == [0, 1, 0, 0, 0, 0, 2, 0]
+    assert prof['title'] == 'Designed target'
+    assert prof['mode'] == 'C'
+    assert len(prof['flavors']) >= 2                # loadbackground indexes [0] and [-1]
+
+def test_load_background_data_rejects_length_mismatch() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({
+        'cmd': 'profile', 'action': 'loadBackgroundData',
+        'timex': [0, 1, 2], 'bt': [200, 150], 'et': [210, 165, 205],
+        'timeindex': [0, 1, 0, 0, 0, 0, 2, 0],
+    })
+    _aw(bridge).loadBackgroundSignal.emit.assert_not_called()
+
+def test_load_background_data_rejects_non_increasing_timex() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({
+        'cmd': 'profile', 'action': 'loadBackgroundData',
+        'timex': [0, 2, 2], 'bt': [200, 150, 196], 'et': [210, 165, 205],
+        'timeindex': [0, 1, 0, 0, 0, 0, 2, 0],
+    })
+    _aw(bridge).loadBackgroundSignal.emit.assert_not_called()
+
+def test_load_background_data_rejects_non_finite() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({
+        'cmd': 'profile', 'action': 'loadBackgroundData',
+        'timex': [0, 1, 2], 'bt': [200, float('nan'), 196], 'et': [210, 165, 205],
+        'timeindex': [0, 1, 0, 0, 0, 0, 2, 0],
+    })
+    _aw(bridge).loadBackgroundSignal.emit.assert_not_called()
+
+def test_load_background_data_rejects_bad_timeindex_length() -> None:
+    bridge = _make_bridge()
+    bridge._dispatch({
+        'cmd': 'profile', 'action': 'loadBackgroundData',
+        'timex': [0, 1, 2], 'bt': [200, 150, 196], 'et': [210, 165, 205],
+        'timeindex': [0, 1, 2],
+    })
+    _aw(bridge).loadBackgroundSignal.emit.assert_not_called()
+
+
 # --- config ------------------------------------------------------------------------------------
 
 def test_default_push_rate_is_4hz() -> None:

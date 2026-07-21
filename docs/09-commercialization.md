@@ -317,6 +317,13 @@ ARTISAN_API_BRIDGE_PORT=8765 python artisan.py        # add QT_QPA_PLATFORM=offs
   the real desktop menu action exactly (verified: no such guard exists in Artisan's own
   `transform()`). Echoes the transformed profile via the existing `snapshot` frame
   (`timex`/`bt`/`et` reflect the new mapping).
+- New action `profile{action:'loadBackgroundData', timex:[…], bt:[…], et:[…], timeindex:[8],
+  title?:str, mode?:'C'|'F'}` lets a client load a drawn/generated profile as the engine's
+  background without an `.alog` file on disk: the bridge validates the arrays (equal-length,
+  finite, `timex` strictly increasing, `timeindex` exactly 8 ints), builds a `ProfileData`-shaped
+  dict (`temp1`←`et`, `temp2`←`bt`, Artisan's ET/BT convention), writes it via `util.serialize` to
+  a fixed temp-dir path (overwritten each call), and emits the same verified
+  `loadBackgroundSignal` the existing `loadBackground` action uses — no new engine method.
 
 **Security model.** The server binds to **localhost only** and is off unless the env var is set. Because
 browsers can reach localhost, the bridge mitigates **cross-site WebSocket hijacking (CSWSH)**: any
