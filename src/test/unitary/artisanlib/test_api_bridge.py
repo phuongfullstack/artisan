@@ -217,6 +217,24 @@ def _make_bridge(port: int = 0) -> APIBridge:
     aw.get_custom_scale_name = MagicMock(return_value='Kitchen Scale')
     # --- analysis (Plan 17 A1) ---
     aw.analysisfitCurves = MagicMock()
+    # --- wheel graph (Plan 22) ---
+    aw.getWheelGraph = MagicMock(return_value={
+        'wheelnames': [['a', 'b']],
+        'segmentlengths': [[60.0, 40.0]],
+        'segmentsalpha': [[1.0, 1.0]],
+        'wradii': [100.0],
+        'startangle': [0.0],
+        'projection': [0],
+        'wheeltextsize': [10],
+        'wheelcolor': [['#111111', '#222222']],
+        'wheelparent': [[0, 0]],
+        'wheeledge': 0.01,
+        'wheellinewidth': 2.0,
+        'wheellinecolor': '#ffffff',
+        'wheeltextcolor': '#ffffff',
+        'wheelaspect': 1.0,
+    })
+    aw.loadWheel = MagicMock()
     return APIBridge(aw, port or _free_port())
 
 
@@ -2036,3 +2054,132 @@ def test_dispatch_transform_apply_when_not_started_is_noop() -> None:
     mock_dlg.temp_target_widgets = [None, None, None, None, None]
     with patch('artisanlib.transposer.profileTransformatorDlg', return_value=mock_dlg):
         b._dispatch({'cmd': 'transform', 'action': 'apply'})  # _loop is None -> must not raise
+
+
+# --- wheel graph (Plan 22) ------------------------------------------------------------------------
+
+_VALID_WHEEL: dict[str, Any] = {
+    'wheelnames': [['x', 'y', 'z']],
+    'segmentlengths': [[30.0, 30.0, 40.0]],
+    'segmentsalpha': [[0.5, 0.5, 0.5]],
+    'wradii': [100.0],
+    'startangle': [10.0],
+    'projection': [1],
+    'wheeltextsize': [12],
+    'wheelcolor': [['#aaaaaa', '#bbbbbb', '#cccccc']],
+    'wheelparent': [[0, 0, 0]],
+    'wheeledge': 0.02,
+    'wheellinewidth': 3.0,
+    'wheellinecolor': '#000000',
+    'wheeltextcolor': '#ffffff',
+    'wheelaspect': 0.8,
+}
+
+
+def test_wheel_config_in_hello() -> None:
+    b = _make_bridge()
+    assert b._hello()['wheel_config'] == _aw(b).getWheelGraph.return_value
+
+
+def test_wheel_config_in_snapshot() -> None:
+    b = _make_bridge()
+    assert b._snapshot()['wheel_config'] == _aw(b).getWheelGraph.return_value
+
+
+def test_wheel_registered_in_commands() -> None:
+    assert 'wheel' in _COMMANDS
+    assert 'wheel' in _make_bridge()._hello()['commands']
+
+
+def test_wheel_set_valid_writes_all_fields() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'wheel', 'action': 'set', 'wheel': _VALID_WHEEL})
+    qmc = _aw(b).qmc
+    assert qmc.wheelnames == _VALID_WHEEL['wheelnames']
+    assert qmc.segmentlengths == _VALID_WHEEL['segmentlengths']
+    assert qmc.segmentsalpha == _VALID_WHEEL['segmentsalpha']
+    assert qmc.wradii == _VALID_WHEEL['wradii']
+    assert qmc.startangle == _VALID_WHEEL['startangle']
+    assert qmc.projection == _VALID_WHEEL['projection']
+    assert qmc.wheeltextsize == _VALID_WHEEL['wheeltextsize']
+    assert qmc.wheelcolor == _VALID_WHEEL['wheelcolor']
+    assert qmc.wheellabelparent == _VALID_WHEEL['wheelparent']
+    assert qmc.wheeledge == _VALID_WHEEL['wheeledge']
+    assert qmc.wheellinewidth == _VALID_WHEEL['wheellinewidth']
+    assert qmc.wheellinecolor == _VALID_WHEEL['wheellinecolor']
+    assert qmc.wheeltextcolor == _VALID_WHEEL['wheeltextcolor']
+    assert qmc.wheelaspect == _VALID_WHEEL['wheelaspect']
+
+
+def test_wheel_set_rejects_length_mismatch() -> None:
+    b = _make_bridge()
+    before = _aw(b).qmc.wheelnames
+    bad = {**_VALID_WHEEL, 'segmentlengths': [[30.0, 30.0]]}  # one short of wheelnames[0]
+    b._dispatch({'cmd': 'wheel', 'action': 'set', 'wheel': bad})
+    assert _aw(b).qmc.wheelnames == before  # unmodified (still the untouched MagicMock attr)
+
+
+def test_wheel_set_rejects_non_finite() -> None:
+    b = _make_bridge()
+    before = _aw(b).qmc.startangle
+    bad = {**_VALID_WHEEL, 'startangle': [float('nan')]}
+    b._dispatch({'cmd': 'wheel', 'action': 'set', 'wheel': bad})
+    assert _aw(b).qmc.startangle == before
+
+
+def test_wheel_set_rejects_ring_count_mismatch() -> None:
+    b = _make_bridge()
+    bad = {**_VALID_WHEEL, 'wradii': [50.0, 50.0]}  # 2 rings but wheelnames has 1
+    before = _aw(b).qmc.wradii
+    b._dispatch({'cmd': 'wheel', 'action': 'set', 'wheel': bad})
+    assert _aw(b).qmc.wradii == before
+
+
+def test_wheel_set_rejects_non_dict_wheel() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'wheel', 'action': 'set', 'wheel': 'not-a-dict'})  # must not raise
+
+
+def test_wheel_load_calls_loadwheel_and_echoes(tmp_path: Path) -> None:
+    b = _make_bridge()
+    p = tmp_path / 'x.wg'
+    p.write_text('{}', encoding='utf-8')
+    b._dispatch({'cmd': 'wheel', 'action': 'load', 'path': str(p)})
+    _aw(b).loadWheel.assert_called_once_with(str(p))
+
+
+def test_wheel_load_missing_file_does_not_call_loadwheel() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'wheel', 'action': 'load', 'path': 'C:/does/not/exist.wg'})
+    _aw(b).loadWheel.assert_not_called()
+
+
+def test_wheel_load_without_path_is_noop() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'wheel', 'action': 'load'})
+    _aw(b).loadWheel.assert_not_called()
+
+
+def test_wheel_save_calls_serialize_and_getwheelgraph(tmp_path: Path) -> None:
+    b = _make_bridge()
+    p = tmp_path / 'out.wg'
+    with patch('artisanlib.api_bridge.serialize') as mock_serialize:
+        b._dispatch({'cmd': 'wheel', 'action': 'save', 'path': str(p)})
+    mock_serialize.assert_called_once_with(str(p), _aw(b).getWheelGraph.return_value)
+
+
+def test_wheel_save_without_path_is_noop() -> None:
+    b = _make_bridge()
+    with patch('artisanlib.api_bridge.serialize') as mock_serialize:
+        b._dispatch({'cmd': 'wheel', 'action': 'save'})
+    mock_serialize.assert_not_called()
+
+
+def test_wheel_unknown_action_is_noop() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'wheel', 'action': 'bogus'})  # must not raise
+
+
+def test_dispatch_wheel_set_when_not_started_is_noop() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'wheel', 'action': 'set', 'wheel': _VALID_WHEEL})  # _loop is None -> must not raise

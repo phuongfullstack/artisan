@@ -47,7 +47,7 @@ from aiohttp import web, WSMsgType
 
 from PyQt6.QtCore import QObject, QTimer, QSettings, QUrl, pyqtSignal, pyqtSlot
 
-from artisanlib.util import toStringList
+from artisanlib.util import serialize, toStringList
 
 if TYPE_CHECKING:
     from aiohttp.web import Request # pylint: disable=unused-import
@@ -69,7 +69,7 @@ _COMMANDS: Final[list[str]] = [
     'monitor', 'record', 'mark', 'event', 'slider', 'pid',
     'snapshot', 'profile', 'config', 'device', 'sampling', 'properties', 'alarms', 'io',
     'events', 'batch', 'flavors', 'phases', 'curves', 'axes', 'report', 'comm', 'machine',
-    'analyze', 'transform', 'ping']
+    'analyze', 'transform', 'wheel', 'ping']
 
 # third-party profile READERS reachable via aw.importExternal (module, extractor fn, file glob).
 # Artisan already ships these parsers; the bridge only routes a format string to the right one.
@@ -259,7 +259,8 @@ class APIBridge(QObject):
                 'axes_config': self._axes_config(self.aw.qmc),
                 'comm_config': self._comm_config(),
                 'extra_devices': self._extra_devices(self.aw.qmc),
-                'scale': self._scale_state(self.aw)}
+                'scale': self._scale_state(self.aw),
+                'wheel_config': self._wheel_config()}
 
     def _event_config(self) -> dict[str, Any]:
         # the 4 custom-event button type names (Artisan's qmc.etypes[0..3]; etypes[4] is the '--' sentinel)
@@ -683,6 +684,115 @@ class APIBridge(QObject):
         qmc.clearLCDs()
         self._push_snapshot()  # echo the change back (snapshot.comm_config)
 
+    def _wheel_config(self) -> dict[str, Any]:
+        # Wheel Graph (artisanlib/wheels.py WheelDlg) — a generic hierarchical multi-ring polar-bar
+        # diagram (e.g. the SCA flavor wheel), unrelated to roast telemetry. Reuses aw.getWheelGraph()
+        # verbatim (main.py:26764) — already the exact wire shape, no new mapping invented.
+        return dict(self.aw.getWheelGraph())
+
+    def _set_wheel(self, payload:dict[str, Any]) -> None:
+        action = str(payload.get('action', ''))
+        if action == 'set':
+            wheel = payload.get('wheel')
+            if not isinstance(wheel, dict) or not self._wheel_valid(wheel):
+                _log.warning('APIBridge: wheel set rejected invalid structure')
+                self._push_wheel_result('set', False, '')
+                return
+            qmc = self.aw.qmc
+            qmc.wheelnames = wheel['wheelnames']
+            qmc.segmentlengths = wheel['segmentlengths']
+            qmc.segmentsalpha = wheel['segmentsalpha']
+            qmc.wradii = wheel['wradii']
+            qmc.startangle = wheel['startangle']
+            qmc.projection = wheel['projection']
+            qmc.wheeltextsize = wheel['wheeltextsize']
+            qmc.wheelcolor = wheel['wheelcolor']
+            qmc.wheellabelparent = wheel['wheelparent']  # wire name 'wheelparent' -> qmc attr wheellabelparent
+            qmc.wheeledge = wheel['wheeledge']
+            qmc.wheellinewidth = wheel['wheellinewidth']
+            qmc.wheellinecolor = wheel['wheellinecolor']
+            qmc.wheeltextcolor = wheel['wheeltextcolor']
+            qmc.wheelaspect = wheel['wheelaspect']
+            self._push_wheel_result('set', True, '')
+            self._push_snapshot()  # echo the change back (snapshot.wheel_config)
+        elif action == 'load':
+            path = payload.get('path')
+            if not isinstance(path, str) or not path:
+                _log.warning('APIBridge: wheel load with no path')
+                return
+            # aw.loadWheel() (main.py:26783) swallows its own OSError/ValueError internally (logs +
+            # sendmessage, never raises) so a missing/invalid file cannot be distinguished from
+            # success by return value alone; a pre-flight existence check is the honest signal we
+            # can give the client without changing GPL behavior.
+            ok = os.path.exists(path)
+            if ok:
+                self.aw.loadWheel(path)
+                self._push_snapshot()  # echo the loaded wheel back (snapshot.wheel_config)
+            self._push_wheel_result('load', ok, path)
+        elif action == 'save':
+            path = payload.get('path')
+            if not isinstance(path, str) or not path:
+                _log.warning('APIBridge: wheel save with no path')
+                return
+            ok = False
+            try:
+                serialize(path, dict(self.aw.getWheelGraph()))
+                ok = True
+            except OSError as e:
+                _log.exception(e)
+            self._push_wheel_result('save', ok, path)
+        else:
+            _log.warning('APIBridge: unknown wheel action %r', action)
+
+    @staticmethod
+    def _wheel_valid(wheel:dict[str, Any]) -> bool:
+        # all-or-nothing structural validation before any qmc.wheel* attribute is written.
+        names = wheel.get('wheelnames')
+        if not isinstance(names, list) or not names or \
+                not all(isinstance(ring, list) and all(isinstance(s, str) for s in ring) for ring in names):
+            return False
+        n = len(names)
+        for key in ('segmentlengths', 'segmentsalpha', 'wheelcolor', 'wheelparent'):
+            field = wheel.get(key)
+            if not isinstance(field, list) or len(field) != n:
+                return False
+            for ring_idx, ring in enumerate(field):
+                if not isinstance(ring, list) or len(ring) != len(names[ring_idx]):
+                    return False
+                numeric_ok = key not in ('segmentlengths', 'segmentsalpha') or \
+                    all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in ring)
+                color_ok = key != 'wheelcolor' or all(isinstance(v, str) and v for v in ring)
+                parent_ok = key != 'wheelparent' or all(isinstance(v, int) and not isinstance(v, bool) for v in ring)
+                if not (numeric_ok and color_ok and parent_ok):
+                    return False
+        for key in ('wradii', 'startangle'):
+            field = wheel.get(key)
+            if not isinstance(field, list) or len(field) != n or \
+                    not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in field):
+                return False
+        for key in ('projection', 'wheeltextsize'):
+            field = wheel.get(key)
+            if not isinstance(field, list) or len(field) != n or \
+                    not all(isinstance(v, int) and not isinstance(v, bool) for v in field):
+                return False
+        for key in ('wheeledge', 'wheellinewidth', 'wheelaspect'):
+            v = wheel.get(key)
+            if not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v):
+                return False
+        for key in ('wheellinecolor', 'wheeltextcolor'):
+            v = wheel.get(key)
+            if not isinstance(v, str) or not v:
+                return False
+        return True
+
+    def _push_wheel_result(self, action:str, ok:bool, path:str) -> None:
+        loop = self._loop
+        if loop is None:
+            return
+        frame = {'type': 'wheel_result', 'action': action, 'ok': ok, 'path': path}
+        with suppress(Exception):
+            asyncio.run_coroutine_threadsafe(self._broadcast(frame), loop)
+
     def _set_axes(self, payload:dict[str, Any]) -> None:
         if str(payload.get('action', '')) != 'set':
             return
@@ -1092,6 +1202,7 @@ class APIBridge(QObject):
             'comm_config': self._comm_config(),
             'extra_devices': self._extra_devices(qmc),
             'scale': self._scale_state(self.aw),
+            'wheel_config': self._wheel_config(),
         }
 
     def _collect(self) -> dict[str, Any]:
@@ -1306,6 +1417,8 @@ class APIBridge(QObject):
                 self._analyze(payload)
             elif cmd == 'transform':
                 self._transform(payload)
+            elif cmd == 'wheel':
+                self._set_wheel(payload)
         except Exception as e: # pylint: disable=broad-except
             _log.exception(e)
 
