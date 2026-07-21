@@ -562,8 +562,8 @@ class APIBridge(QObject):
 
     def _machine_presets(self) -> list[dict[str, str]]:
         # read-only: enumerate the .aset preset files Artisan ships, mirroring the menu
-        # population's os.walk (main.py:5842-5853). No 'apply' — see plan scope note: the real
-        # apply path (openMachineSettings) is an unavoidable multi-dialog wizard, not bridgeable.
+        # population's os.walk (main.py:5842-5853). See _apply_machine() for applying one of
+        # these presets via the verified aw.loadSettings() loader (not the interactive wizard).
         root = self._machines_root()
         out:list[dict[str, str]] = []
         if not os.path.isdir(root):
@@ -590,11 +590,33 @@ class APIBridge(QObject):
             asyncio.run_coroutine_threadsafe(self._broadcast(frame), loop)
 
     def _machine(self, payload:dict[str, Any]) -> None:
-        if str(payload.get('action', '')) == 'list':
+        action = str(payload.get('action', ''))
+        if action == 'list':
             self._push_machines()
+        elif action == 'apply':
+            self._apply_machine(payload)
         else:
-            _log.warning('APIBridge: unsupported machine action %r (only "list" exists)',
+            _log.warning('APIBridge: unsupported machine action %r (only "list"/"apply" exist)',
                          payload.get('action'))
+
+    def _apply_machine(self, payload:dict[str, Any]) -> None:
+        # Apply a shipped machine preset (.aset: device + comm + events + LCDs) via Artisan's
+        # verified settings loader. Bypasses openMachineSettings' interactive modals (headless-unsafe).
+        p = payload.get('path')
+        path = p if isinstance(p, str) else ''
+        if not path:
+            return
+        # trust boundary: the path must be a real preset file under the Machines root
+        root = os.path.realpath(self._machines_root())
+        target = os.path.realpath(path)
+        if not (target == root or target.startswith(root + os.sep)) or not os.path.isfile(target):
+            _log.warning('APIBridge: refusing machine apply for non-preset path %r', path)
+            return
+        # unsafe to reset device/comm/reset-workspace mid-roast (loadSettings resets + stops monitor)
+        if bool(getattr(self.aw.qmc, 'flagon', False)):
+            _log.warning('APIBridge: refusing machine apply while sampling is active')
+            return
+        self.aw.loadSettings(fn=target, remember=False, machine=True, reload=False)
 
     def _set_comm(self, payload:dict[str, Any]) -> None:
         # bridge-added safety net: Artisan's own comm-port dialog has NO mid-roast gate anywhere

@@ -132,6 +132,7 @@ def _make_bridge(port: int = 0) -> APIBridge:
     aw.curFile = None
     aw.fileSave = MagicMock(return_value=True)
     aw.loadFile = MagicMock()
+    aw.loadSettings = MagicMock()
     aw.loadBackgroundSignal = MagicMock()
     aw.deleteBackground = MagicMock()
     aw.exportCSV = MagicMock(return_value=True)
@@ -1854,10 +1855,47 @@ def test_dispatch_machine_list_when_not_started_is_noop() -> None:
 
 def test_machine_list_unsupported_action_is_noop() -> None:
     b = _make_bridge()
-    b._dispatch({'cmd': 'machine', 'action': 'apply', 'id': 'anything'})  # 'apply' doesn't exist; must not raise
+    b._dispatch({'cmd': 'machine', 'action': 'frobnicate', 'id': 'anything'})  # unknown action; must not raise
+    _aw(b).loadSettings.assert_not_called()
 
 def test_machine_registered_in_commands() -> None:
     assert 'machine' in _make_bridge()._hello()['commands']
+
+
+# --- machine presets: apply (Plan 29) ---------------------------------------------------------
+
+def test_machine_apply_calls_loadsettings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    machines = tmp_path / 'Machines'
+    (machines / 'Aillio').mkdir(parents=True)
+    aset = machines / 'Aillio' / 'Bullet_R1.aset'
+    aset.write_text('[Device]\n')
+    bridge = _make_bridge()
+    monkeypatch.setattr(bridge, '_machines_root', lambda: str(machines))
+    bridge._dispatch({'cmd': 'machine', 'action': 'apply', 'path': str(aset)})
+    _aw(bridge).loadSettings.assert_called_once_with(
+        fn=str(aset), remember=False, machine=True, reload=False
+    )
+
+def test_machine_apply_rejects_path_outside_machines_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    machines = tmp_path / 'Machines'
+    machines.mkdir()
+    outside = tmp_path / 'evil.aset'
+    outside.write_text('[Device]\n')
+    bridge = _make_bridge()
+    monkeypatch.setattr(bridge, '_machines_root', lambda: str(machines))
+    bridge._dispatch({'cmd': 'machine', 'action': 'apply', 'path': str(outside)})
+    _aw(bridge).loadSettings.assert_not_called()
+
+def test_machine_apply_refused_while_sampling(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    machines = tmp_path / 'Machines'
+    (machines / 'Aillio').mkdir(parents=True)
+    aset = machines / 'Aillio' / 'Bullet_R1.aset'
+    aset.write_text('[Device]\n')
+    bridge = _make_bridge()
+    monkeypatch.setattr(bridge, '_machines_root', lambda: str(machines))
+    _aw(bridge).qmc.flagon = True
+    bridge._dispatch({'cmd': 'machine', 'action': 'apply', 'path': str(aset)})
+    _aw(bridge).loadSettings.assert_not_called()
 
 
 # --- analysis: curve fit (Plan 17 A1) -------------------------------------------------------
