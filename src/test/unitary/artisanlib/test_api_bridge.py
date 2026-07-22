@@ -67,6 +67,9 @@ def _make_bridge(port: int = 0) -> APIBridge:
     qmc.backgroundEtypes = []
     qmc.backgroundEvalues = []
     qmc.backgroundEStrings = []
+    qmc.replayType = 0
+    qmc.replayDropType = 0
+    qmc.ramp_lookahead = 0
     qmc.mode = 'C'          # engine native temperature unit ('C'/'F'); serializable for hello/snapshot
     qmc.etypes = ['Air', 'Drum', 'Damper', 'Burner', '--']  # custom-event button type names
     qmc.flavorlabels = ['Acidity', 'Sweetness', 'Body', 'Aroma']  # cupping/flavor spider axes
@@ -456,6 +459,7 @@ def test_snapshot_shape() -> None:
     assert s['bg_timex'] == [1.0, 2.0]
     assert s['bg_bt'] == [88.0, 89.0] and s['bg_et'] == [170.0, 171.0]
     assert s['bg_events'] == []
+    assert s['replay_config'] == {'replayType': 0, 'replayDropType': 0, 'lookahead': 0}
 
 def test_snapshot_exposes_bg_events() -> None:
     bridge = _make_bridge()
@@ -917,7 +921,7 @@ def test_profile_data_missing_file_is_empty(monkeypatch: pytest.MonkeyPatch) -> 
     assert d['beans'] == '' and d['weight_in'] is None and d['weight_out'] is None and d['weight_unit'] == ''
     assert d['batch_prefix'] == '' and d['batch_nr'] == 0
     assert d['roast_epoch'] is None
-    assert d['whole_color'] == 0.0 and d['ground_color'] == 0.0
+    assert d['whole_color'] is None and d['ground_color'] is None
     assert d['roasting_notes'] == ''
 
 def test_profile_read_dispatch_noop_when_not_started() -> None:
@@ -1923,6 +1927,16 @@ def test_machine_apply_rejects_path_outside_machines_root(tmp_path: Path, monkey
     bridge._dispatch({'cmd': 'machine', 'action': 'apply', 'path': str(outside)})
     _aw(bridge).loadSettings.assert_not_called()
 
+def test_machine_apply_rejects_non_aset_under_machines_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    machines = tmp_path / 'Machines'
+    (machines / 'Aillio').mkdir(parents=True)
+    evil = machines / 'Aillio' / 'notes.txt'
+    evil.write_text('not a preset')
+    bridge = _make_bridge()
+    monkeypatch.setattr(bridge, '_machines_root', lambda: str(machines))
+    bridge._dispatch({'cmd': 'machine', 'action': 'apply', 'path': str(evil)})
+    _aw(bridge).loadSettings.assert_not_called()
+
 def test_machine_apply_refused_while_sampling(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     machines = tmp_path / 'Machines'
     (machines / 'Aillio').mkdir(parents=True)
@@ -2277,3 +2291,37 @@ def test_wheel_unknown_action_is_noop() -> None:
 def test_dispatch_wheel_set_when_not_started_is_noop() -> None:
     b = _make_bridge()
     b._dispatch({'cmd': 'wheel', 'action': 'set', 'wheel': _VALID_WHEEL})  # _loop is None -> must not raise
+
+
+# --- replay settings (Plan 28 bridge) ---------------------------------------------------------
+
+def test_replay_config_in_hello_and_snapshot() -> None:
+    b = _make_bridge()
+    _aw(b).qmc.replayType = 2
+    _aw(b).qmc.replayDropType = 1
+    _aw(b).qmc.ramp_lookahead = 5
+    cfg = {'replayType': 2, 'replayDropType': 1, 'lookahead': 5}
+    assert b._hello()['replay_config'] == cfg
+    assert b._snapshot()['replay_config'] == cfg
+
+
+def test_replay_registered_in_commands() -> None:
+    assert 'replay' in _COMMANDS
+
+
+def test_replay_set_updates_qmc_fields() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'replay', 'action': 'set', 'replayType': 3, 'replayDropType': 2, 'lookahead': 12})
+    assert _aw(b).qmc.replayType == 3
+    assert _aw(b).qmc.replayDropType == 2
+    assert _aw(b).qmc.ramp_lookahead == 12
+
+
+def test_replay_set_rejects_out_of_range() -> None:
+    b = _make_bridge()
+    b._dispatch({'cmd': 'replay', 'action': 'set', 'replayType': 9})
+    assert _aw(b).qmc.replayType == 0
+    b._dispatch({'cmd': 'replay', 'action': 'set', 'replayDropType': 4})
+    assert _aw(b).qmc.replayDropType == 0
+    b._dispatch({'cmd': 'replay', 'action': 'set', 'lookahead': 1000})
+    assert _aw(b).qmc.ramp_lookahead == 0

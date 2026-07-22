@@ -337,6 +337,14 @@ ARTISAN_API_BRIDGE_PORT=8765 python artisan.py        # add QT_QPA_PLATFORM=offs
   Wheel Graph Editor's own Open/Save File buttons make) and broadcast a `wheel_result`
   frame (`{type, action, ok, path}`). No monitoring gate — wheel data has no relation to roast
   state, matching the desktop dialog itself (openable regardless of `flagon`).
+- `hello`/`snapshot` carry `replay_config`: `{replayType, replayDropType, lookahead}` — the same
+  three integers the Background dialog's Playback tab edits on `qmc.replayType`, `qmc.replayDropType`,
+  and `qmc.ramp_lookahead` (`background.py` `changeReplayTypeidx` / `changeReplayDropTypeidx` /
+  `lookahead_changed`; replay semantics in `canvas.py`). New command
+  `replay{action:'set', replayType?:0..4, replayDropType?:0..2, lookahead?:0..999}` assigns only the
+  fields present (partial update allowed), validates ranges, and echoes via `snapshot.replay_config`.
+  Engine playback toggles that auto-drive sliders or beeps (`backgroundReproduce`,
+  `backgroundPlaybackEvents`, `turn_playback_event_ON/OFF`) are **not** exposed — settings-only.
 
 **Security model.** The server binds to **localhost only** and is off unless the env var is set. Because
 browsers can reach localhost, the bridge mitigates **cross-site WebSocket hijacking (CSWSH)**: any

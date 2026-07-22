@@ -69,7 +69,7 @@ _COMMANDS: Final[list[str]] = [
     'monitor', 'record', 'mark', 'event', 'slider', 'pid',
     'snapshot', 'profile', 'config', 'device', 'sampling', 'properties', 'alarms', 'io',
     'events', 'batch', 'flavors', 'phases', 'curves', 'axes', 'report', 'comm', 'machine',
-    'analyze', 'transform', 'wheel', 'ping']
+    'analyze', 'transform', 'wheel', 'replay', 'ping']
 
 # third-party profile READERS reachable via aw.importExternal (module, extractor fn, file glob).
 # Artisan already ships these parsers; the bridge only routes a format string to the right one.
@@ -260,7 +260,55 @@ class APIBridge(QObject):
                 'comm_config': self._comm_config(),
                 'extra_devices': self._extra_devices(self.aw.qmc),
                 'scale': self._scale_state(self.aw),
-                'wheel_config': self._wheel_config()}
+                'wheel_config': self._wheel_config(),
+                'replay_config': self._replay_config()}
+
+    def _replay_config(self) -> dict[str, Any]:
+        # Background replay mode settings (Tools → Background → Playback tab). Plain qmc ints;
+        # background.py changeReplayTypeidx / changeReplayDropTypeidx / lookahead_changed.
+        qmc = self.aw.qmc
+        return {
+            'replayType': int(getattr(qmc, 'replayType', 0)),
+            'replayDropType': int(getattr(qmc, 'replayDropType', 0)),
+            'lookahead': int(getattr(qmc, 'ramp_lookahead', 0)),
+        }
+
+    def _set_replay(self, payload:dict[str, Any]) -> None:
+        if str(payload.get('action', '')) != 'set':
+            return
+        qmc = self.aw.qmc
+        if 'replayType' in payload:
+            try:
+                rt = int(payload['replayType'])
+            except (TypeError, ValueError):
+                _log.warning('APIBridge: replay set replayType non-integer %r', payload.get('replayType'))
+                return
+            if not 0 <= rt <= 4:
+                _log.warning('APIBridge: replay set replayType out of range %r', rt)
+                return
+            qmc.replayType = rt
+        if 'replayDropType' in payload:
+            try:
+                rdt = int(payload['replayDropType'])
+            except (TypeError, ValueError):
+                _log.warning('APIBridge: replay set replayDropType non-integer %r',
+                             payload.get('replayDropType'))
+                return
+            if not 0 <= rdt <= 2:
+                _log.warning('APIBridge: replay set replayDropType out of range %r', rdt)
+                return
+            qmc.replayDropType = rdt
+        if 'lookahead' in payload:
+            try:
+                la = int(payload['lookahead'])
+            except (TypeError, ValueError):
+                _log.warning('APIBridge: replay set lookahead non-integer %r', payload.get('lookahead'))
+                return
+            if not 0 <= la <= 999:
+                _log.warning('APIBridge: replay set lookahead out of range %r', la)
+                return
+            qmc.ramp_lookahead = la
+        self._push_snapshot()
 
     def _event_config(self) -> dict[str, Any]:
         # the 4 custom-event button type names (Artisan's qmc.etypes[0..3]; etypes[4] is the '--' sentinel)
@@ -611,6 +659,9 @@ class APIBridge(QObject):
         target = os.path.realpath(path)
         if not (target == root or target.startswith(root + os.sep)) or not os.path.isfile(target):
             _log.warning('APIBridge: refusing machine apply for non-preset path %r', path)
+            return
+        if not target.lower().endswith('.aset'):
+            _log.warning('APIBridge: refusing machine apply for non-.aset path %r', path)
             return
         # unsafe to reset device/comm/reset-workspace mid-roast (loadSettings resets + stops monitor)
         if bool(getattr(self.aw.qmc, 'flagon', False)):
@@ -1252,6 +1303,7 @@ class APIBridge(QObject):
             'extra_devices': self._extra_devices(qmc),
             'scale': self._scale_state(self.aw),
             'wheel_config': self._wheel_config(),
+            'replay_config': self._replay_config(),
         }
 
     def _collect(self) -> dict[str, Any]:
@@ -1355,8 +1407,8 @@ class APIBridge(QObject):
             'batch_prefix': decodeLocalStrict(profile.get('roastbatchprefix'), ''),
             'batch_nr': int(profile.get('roastbatchnr') or 0),
             'roast_epoch': num(profile.get('roastepoch')),
-            'whole_color': num(profile.get('whole_color')) or 0.0,
-            'ground_color': num(profile.get('ground_color')) or 0.0,
+            'whole_color': num(profile.get('whole_color')),
+            'ground_color': num(profile.get('ground_color')),
             'roasting_notes': decodeLocalStrict(profile.get('roastingnotes'), ''),
         }
 
@@ -1498,6 +1550,8 @@ class APIBridge(QObject):
                 self._transform(payload)
             elif cmd == 'wheel':
                 self._set_wheel(payload)
+            elif cmd == 'replay':
+                self._set_replay(payload)
         except Exception as e: # pylint: disable=broad-except
             _log.exception(e)
 
