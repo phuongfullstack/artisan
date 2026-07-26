@@ -135,6 +135,30 @@ def _make_bridge(port: int = 0) -> APIBridge:
     aw.qmc = qmc
     aw.moveslider = MagicMock()
     aw.fireslideraction = MagicMock()
+    aw.recordextraevent = MagicMock()
+    aw.recordsliderevent = MagicMock()
+    aw.buttonlistmaxlen = 4
+    aw.eventslidervisibilities = [1, 1, 1, 1]
+    aw.eventslideractions = [0, 0, 0, 0]
+    aw.eventslidercommands = ['', '', '', '']
+    aw.eventslideroffsets = [0.0, 0.0, 0.0, 0.0]
+    aw.eventsliderfactors = [1.0, 1.0, 1.0, 1.0]
+    aw.eventslidermin = [0, 0, 0, 0]
+    aw.eventslidermax = [100, 100, 100, 100]
+    aw.eventsliderBernoulli = [0, 0, 0, 0]
+    aw.eventslidercoarse = [0, 0, 0, 0]
+    aw.eventslidertemp = [0, 0, 0, 0]
+    aw.eventsliderunits = ['', '', '', '']
+    aw.eventslidervalues = [0, 0, 0, 0]
+    aw.extraeventslabels = []
+    aw.extraeventsdescriptions = []
+    aw.extraeventstypes = []
+    aw.extraeventsvalues = []
+    aw.extraeventsactions = []
+    aw.extraeventsactionstrings = []
+    aw.extraeventsvisibility = []
+    aw.extraeventbuttoncolor = []
+    aw.extraeventbuttontextcolor = []
     aw.pidcontrol = MagicMock()
     aw.curFile = None
     aw.fileSave = MagicMock(return_value=True)
@@ -243,6 +267,23 @@ def _make_bridge(port: int = 0) -> APIBridge:
         'wheelaspect': 1.0,
     })
     aw.loadWheel = MagicMock()
+    aw.simulator = None
+    aw.simulatorpath = ''
+    aw.plusAddPath = MagicMock()
+    aw.disableLoadImportConvertMenus = MagicMock()
+    aw.enableLoadImportConvertMenus = MagicMock()
+    aw.updateWindowTitle = MagicMock()
+    aw.sample_loop_running = True
+    aw.simulatorAction = MagicMock()
+    aw.buttonONOFF = MagicMock()
+    aw.buttonSTARTSTOP = MagicMock()
+    aw.pushbuttonstyles = {'OFF': '', 'STOP': ''}
+    qmc.timeclock = MagicMock()
+    qmc.timeclock.base = MagicMock(return_value=1000)
+    qmc.safesaveflag = True
+    qmc.plus_beans_reminder_on_start = True
+    qmc.updateDeltaSamples = MagicMock()
+    qmc.redraw = MagicMock()
     return APIBridge(aw, port or _free_port())
 
 
@@ -686,6 +727,27 @@ def test_simulator_hook_starts_replay(monkeypatch: pytest.MonkeyPatch) -> None:
     assert _aw(bridge).qmc.safesaveflag is False
     _aw(bridge).qmc.toggleMonitorSignal.emit.assert_called_once()
     _aw(bridge).qmc.toggleRecorderSignal.emit.assert_called_once()
+
+
+def test_simulator_registered_in_commands() -> None:
+    assert 'simulator' in _COMMANDS
+
+
+def test_simulator_cmd_start_and_stop(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_sim = object()
+    monkeypatch.setattr('artisanlib.util.deserialize', lambda _p: {'timex': [], 'temp1': [], 'temp2': []})
+    monkeypatch.setattr('artisanlib.simulator.Simulator', lambda _mode, _profile: fake_sim)
+    bridge = _make_bridge()
+    aw = _aw(bridge)
+    aw.qmc.mode = 'C'
+    bridge._simulator_cmd({'action': 'start', 'path': 'C:/r/golden.alog'})
+    assert aw.simulator is fake_sim
+    assert aw.simulatorpath == 'C:/r/golden.alog'
+    snap = bridge._snapshot()
+    assert snap['simulator']['active'] is True
+    bridge._simulator_cmd({'action': 'stop'})
+    assert aw.simulator is None
+    assert bridge._snapshot()['simulator']['active'] is False
 
 
 # --- device catalog ----------------------------------------------------------------------------
@@ -1305,6 +1367,63 @@ def test_events_set_empty_label_is_noop() -> None:
     b = _make_bridge()
     b._dispatch({'cmd': 'events', 'action': 'set', 'labels': ['Gas', '', 'Drum', 'Cool']})
     assert list(_aw(b).qmc.etypes[:4]) == ['Air', 'Drum', 'Damper', 'Burner']
+
+
+def test_hello_advertises_events_layout_schema() -> None:
+    h = _make_bridge()._hello()
+    assert h['events_layout']['schema'] == 2
+    assert len(h['events_layout']['channels']) == 4
+    assert len(h['events_layout']['sliders']) == 4
+    assert h['slider_state']['values'] == [0, 0, 0, 0]
+    assert 'automation' in h['commands']
+    assert h['capabilities']['config_schemas']['events_layout'] == 2
+
+
+def test_automation_extra_event_press() -> None:
+    b = _make_bridge()
+    aw = _aw(b)
+    aw.extraeventstypes = [4]
+    aw.extraeventslabels = ['Start']
+    aw.extraeventsdescriptions = ['']
+    aw.extraeventsvalues = [0.0]
+    aw.extraeventsactions = [0]
+    aw.extraeventsactionstrings = ['']
+    aw.extraeventsvisibility = [1]
+    aw.extraeventbuttoncolor = ['#808080']
+    aw.extraeventbuttontextcolor = ['white']
+    b._dispatch({'cmd': 'extra_event', 'action': 'press', 'index': 0})
+    aw.recordextraevent.assert_called_once_with(0, value=None)
+
+
+def test_automation_slider_move() -> None:
+    b = _make_bridge()
+    aw = _aw(b)
+    b._dispatch({
+        'cmd': 'automation',
+        'op': 'invoke',
+        'target': {'kind': 'slider', 'channel': 1},
+        'value': 42,
+    })
+    aw.moveslider.assert_called_once_with(1, 42)
+    aw.fireslideraction.assert_called_once_with(1)
+
+
+def test_events_set_buttons_reflected_in_layout() -> None:
+    b = _make_bridge()
+    btn = {
+        'id': 'btn-0',
+        'label': 'Gas On',
+        'description': '',
+        'semantics': {'mode': 'none'},
+        'value': 0,
+        'binding': {'action': 'serial', 'command': 'ON'},
+        'presentation': {'visible': True, 'bg_color': '#808080', 'text_color': 'white'},
+    }
+    b._dispatch({'cmd': 'events', 'action': 'set', 'schema': 2, 'buttons': [btn]})
+    layout = b._snapshot()['events_layout']
+    assert len(layout['buttons']) == 1
+    assert layout['buttons'][0]['label'] == 'Gas On'
+    assert _aw(b).extraeventslabels == ['Gas On']
 
 
 # --- auto-batch (Plan 13) -----------------------------------------------------------------------

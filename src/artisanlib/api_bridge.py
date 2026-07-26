@@ -37,6 +37,7 @@ import os
 import json
 import math
 import asyncio
+from artisanlib import api_bridge_events as _abe
 import logging
 import importlib
 from threading import Thread
@@ -69,7 +70,7 @@ _COMMANDS: Final[list[str]] = [
     'monitor', 'record', 'mark', 'event', 'slider', 'pid',
     'snapshot', 'profile', 'config', 'device', 'sampling', 'properties', 'alarms', 'io',
     'events', 'batch', 'flavors', 'phases', 'curves', 'axes', 'report', 'comm', 'machine',
-    'analyze', 'transform', 'wheel', 'replay', 'ping']
+    'analyze', 'transform', 'wheel', 'replay', 'simulator', 'ping', 'automation', 'extra_event']
 
 # third-party profile READERS reachable via aw.importExternal (module, extractor fn, file glob).
 # Artisan already ships these parsers; the bridge only routes a format string to the right one.
@@ -250,9 +251,12 @@ class APIBridge(QObject):
         """The handshake frame: protocol version, commands, milestones, push interval, device
         config, unit, and the phases/curves/axes core-config blocks."""
         return {'type': 'hello', 'protocol': PROTOCOL_VERSION, 'commands': _COMMANDS,
+                'capabilities': _abe.build_capabilities(),
                 'milestones': sorted(_MARK_MILESTONES), 'interval_ms': self._interval_ms,
                 'devices': self._devices(),
                 'event_config': self._event_config(),  # custom-event button type names (etypes[:4])
+                'events_layout': _abe.build_events_layout(self.aw),
+                'slider_state': _abe.build_slider_state(self.aw),
                 'unit': self.aw.qmc.mode,  # engine's native temperature unit ('C'/'F')
                 'phases_config': self._phases_config(self.aw.qmc),
                 'curves_config': self._curves_config(self.aw.qmc),
@@ -261,7 +265,8 @@ class APIBridge(QObject):
                 'extra_devices': self._extra_devices(self.aw.qmc),
                 'scale': self._scale_state(self.aw),
                 'wheel_config': self._wheel_config(),
-                'replay_config': self._replay_config()}
+                'replay_config': self._replay_config(),
+                'simulator': self._simulator_block()}
 
     def _replay_config(self) -> dict[str, Any]:
         # Background replay mode settings (Tools → Background → Playback tab). Plain qmc ints;
@@ -317,16 +322,8 @@ class APIBridge(QObject):
     def _set_event_config(self, payload:dict[str, Any]) -> None:
         if str(payload.get('action', '')) != 'set':
             return
-        labels = payload.get('labels')
-        if not isinstance(labels, list) or len(labels) != 4:
-            _log.warning('APIBridge: events set needs exactly 4 labels, got %r', labels)
+        if not _abe.apply_events_layout_set(self.aw, payload):
             return
-        clean = [str(x).strip() for x in labels]
-        if any(not c for c in clean):
-            _log.warning('APIBridge: events set rejects empty labels')
-            return
-        for i, name in enumerate(clean):
-            self.aw.qmc.etypes[i] = name  # keep etypes[4]='--' sentinel untouched
         self._push_snapshot()  # echo the change back to clients
 
     def _set_batch(self, payload:dict[str, Any]) -> None:
@@ -1295,6 +1292,8 @@ class APIBridge(QObject):
             'properties': self._properties_block(qmc),
             'pid': self._pid_state(self.aw),
             'event_config': self._event_config(),  # echoed here too so events{set} reflects via snapshot
+            'events_layout': _abe.build_events_layout(self.aw),
+            'slider_state': _abe.build_slider_state(self.aw),
             'flavors': self._flavors_block(qmc),
             'phases_config': self._phases_config(qmc),
             'curves_config': self._curves_config(qmc),
@@ -1304,6 +1303,7 @@ class APIBridge(QObject):
             'scale': self._scale_state(self.aw),
             'wheel_config': self._wheel_config(),
             'replay_config': self._replay_config(),
+            'simulator': self._simulator_block(),
         }
 
     def _collect(self) -> dict[str, Any]:
@@ -1324,6 +1324,7 @@ class APIBridge(QObject):
             'pid': self._pid_state(self.aw),
             'extra_devices': self._extra_devices(qmc),
             'scale': self._scale_state(self.aw),
+            'simulator': self._simulator_block(),
         }
 
     def _push_telemetry(self) -> None:
@@ -1534,6 +1535,10 @@ class APIBridge(QObject):
                 self._machine(payload)
             elif cmd == 'events':
                 self._set_event_config(payload)
+            elif cmd == 'automation':
+                _abe.dispatch_automation(self.aw, self.aw.qmc, payload)
+            elif cmd == 'extra_event':
+                _abe.dispatch_extra_event_press(self.aw, payload)
             elif cmd == 'batch':
                 self._set_batch(payload)
             elif cmd == 'flavors':
@@ -1552,6 +1557,8 @@ class APIBridge(QObject):
                 self._set_wheel(payload)
             elif cmd == 'replay':
                 self._set_replay(payload)
+            elif cmd == 'simulator':
+                self._simulator_cmd(payload)
         except Exception as e: # pylint: disable=broad-except
             _log.exception(e)
 
@@ -2042,17 +2049,83 @@ class APIBridge(QObject):
         if not path:
             return
         try:
-            from artisanlib.util import deserialize
-            from artisanlib.simulator import Simulator
-            profile = deserialize(path)
-            qmc = self.aw.qmc
-            self.aw.simulator = Simulator(qmc.mode, profile)
-            qmc.timeclock.setBase(1000)              # 1x speed
-            qmc.updateDeltaSamples()
-            qmc.safesaveflag = False                 # suppress the headless "Save profile?" modal
-            qmc.plus_beans_reminder_on_start = False # skip the plus roast-properties prompt
-            qmc.toggleMonitorSignal.emit()           # ON  (start acquisition)
-            qmc.toggleRecorderSignal.emit()          # START (record)
+            self._start_simulator(path, speed=1, auto_monitor=True)
             _log.info('APIBridge: simulator started from %s', path)
         except Exception as e: # pylint: disable=broad-except
             _log.exception(e)
+
+    def _simulator_block(self) -> dict[str, Any]:
+        aw = self.aw
+        active = aw.simulator is not None
+        path = getattr(aw, 'simulatorpath', '') or None
+        speed = 1
+        if active:
+            try:
+                base = int(aw.qmc.timeclock.base())
+            except Exception: # pylint: disable=broad-except
+                base = 1000
+            speed = max(1, min(4, base // 1000))
+        return {'active': active, 'path': path, 'speed': speed}
+
+    def _start_simulator(self, path: str, speed: int = 1, auto_monitor: bool = True) -> None:
+        from artisanlib.util import deserialize
+        from artisanlib.simulator import Simulator
+        if self.aw.simulator is not None:
+            self._stop_simulator()
+        profile = deserialize(path)
+        qmc = self.aw.qmc
+        self.aw.plusAddPath(profile, path)
+        self.aw.simulator = Simulator(qmc.mode, profile)
+        self.aw.simulatorpath = path
+        self.aw.disableLoadImportConvertMenus()
+        qmc.timeclock.setBase(1000 * max(1, min(4, speed)))
+        qmc.updateDeltaSamples()
+        qmc.safesaveflag = False
+        qmc.plus_beans_reminder_on_start = False
+        if auto_monitor:
+            if not qmc.flagon:
+                qmc.toggleMonitorSignal.emit()
+            if not qmc.flagstart:
+                qmc.toggleRecorderSignal.emit()
+        self.aw.simulatorAction.setChecked(True)
+        self.aw.updateWindowTitle()
+
+    def _stop_simulator(self) -> None:
+        if self.aw.simulator is None:
+            return
+        self.aw.simulator = None
+        qmc = self.aw.qmc
+        qmc.timeclock.setBase(1000)
+        self.aw.sample_loop_running = True
+        self.aw.buttonONOFF.setStyleSheet(self.aw.pushbuttonstyles['OFF'])
+        self.aw.buttonSTARTSTOP.setStyleSheet(self.aw.pushbuttonstyles['STOP'])
+        qmc.updateDeltaSamples()
+        self.aw.simulatorAction.setChecked(False)
+        self.aw.updateWindowTitle()
+        self.aw.enableLoadImportConvertMenus()
+        qmc.redraw(recomputeAllDeltas=False)
+
+    def _simulator_cmd(self, payload: dict[str, Any]) -> None:
+        action = str(payload.get('action', ''))
+        if action == 'get':
+            self._push_snapshot()
+            return
+        if action == 'stop':
+            self._stop_simulator()
+            self._push_snapshot()
+            return
+        if action == 'start':
+            p = payload.get('path')
+            if not isinstance(p, str) or not p:
+                _log.warning('APIBridge: simulator start requires a path')
+                return
+            try:
+                speed = int(payload.get('speed', 1))
+            except (TypeError, ValueError):
+                speed = 1
+            auto = payload.get('autoMonitor', True)
+            try:
+                self._start_simulator(p, speed=speed, auto_monitor=bool(auto))
+            except Exception as e: # pylint: disable=broad-except
+                _log.exception(e)
+            self._push_snapshot()
